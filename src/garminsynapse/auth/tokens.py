@@ -1,8 +1,11 @@
 """Token management and disk storage for garminsynapse."""
 import os
 import json
+import time
+import fcntl
 import logging
 import base64
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Optional, Dict, Any
 
@@ -19,37 +22,77 @@ class TokenManager:
     def __init__(self, token_file: Optional[Path] = None):
         self.token_file = Path(token_file) if token_file else DEFAULT_TOKEN_FILE
         self.cred_file = self.token_file.parent / "credentials.json"
+        self.key_file = self.token_file.parent / ".cred.key"
+
+    def _ensure_secure_dir(self, dir_path: Path) -> None:
+        dir_path.mkdir(parents=True, exist_ok=True)
+        try:
+            os.chmod(dir_path, 0o700)
+        except OSError:
+            pass
+
+    def _atomic_write_secret(self, target_path: Path, payload: str) -> None:
+        """Write secret text atomically with 0600 permissions from file creation."""
+        self._ensure_secure_dir(target_path.parent)
+        temp_file = target_path.with_suffix(f".tmp.{os.getpid()}")
+        fd = os.open(temp_file, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                f.write(payload)
+            os.replace(temp_file, target_path)
+            os.chmod(target_path, 0o600)
+        except Exception:
+            temp_file.unlink(missing_ok=True)
+            raise
+
+    def _get_or_create_fernet(self):
+        """Return a Fernet cipher using GARMIN_CRED_KEY or a 0600 local key file."""
+        from cryptography.fernet import Fernet
+        env_key = os.environ.get("GARMIN_CRED_KEY")
+        if env_key:
+            return Fernet(env_key.encode("utf-8"))
+        if self.key_file.exists():
+            key = self.key_file.read_bytes().strip()
+        else:
+            key = Fernet.generate_key()
+            self._atomic_write_secret(self.key_file, key.decode("ascii"))
+        return Fernet(key)
 
     def lock(self, timeout: float = 10.0):
-        """Cross-process file lock protecting token cache files."""
-        import fcntl
-        from contextlib import contextmanager
+        """Cross-process file lock protecting token cache files with bounded timeout."""
 
         @contextmanager
         def _flock():
             lock_path = self.token_file.parent / "tokens.lock"
-            lock_path.parent.mkdir(parents=True, exist_ok=True)
-            lock_fd = open(lock_path, "a+")
+            self._ensure_secure_dir(lock_path.parent)
+            fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+            lock_fd = os.fdopen(fd, "a+")
+            deadline = time.monotonic() + max(0.05, float(timeout))
+            acquired = False
             try:
-                fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX)
+                while True:
+                    try:
+                        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+                        acquired = True
+                        break
+                    except BlockingIOError:
+                        if time.monotonic() >= deadline:
+                            raise TimeoutError(f"Timed out waiting for token lock after {timeout}s")
+                        time.sleep(0.05)
                 yield
             finally:
-                try:
-                    fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
-                except OSError:
-                    pass
+                if acquired:
+                    try:
+                        fcntl.flock(lock_fd.fileno(), fcntl.LOCK_UN)
+                    except OSError:
+                        pass
                 lock_fd.close()
 
         return _flock()
 
     def save_tokens(self, tokens: Dict[str, Any]) -> None:
         """Save token dictionary to JSON file atomically."""
-        self.token_file.parent.mkdir(parents=True, exist_ok=True)
-        temp_file = self.token_file.with_suffix(".tmp")
-        with open(temp_file, "w", encoding="utf-8") as f:
-            json.dump(tokens, f, indent=2)
-        temp_file.replace(self.token_file)
-        os.chmod(self.token_file, 0o600)
+        self._atomic_write_secret(self.token_file, json.dumps(tokens, indent=2))
         logger.info(f"Saved tokens to {self.token_file}")
 
     def load_tokens(self) -> Optional[Dict[str, Any]]:
@@ -70,29 +113,28 @@ class TokenManager:
             logger.info(f"Deleted tokens file {self.token_file}")
 
     def save_credentials(self, email: str, password: str) -> None:
-        """Save credentials for auto-refresh securely."""
-        self.cred_file.parent.mkdir(parents=True, exist_ok=True)
-        # Obfuscate password to prevent casual shoulder-surfing (not true encryption)
-        obfuscated = base64.b64encode(password.encode()).decode()
-        data = {"email": email, "password": obfuscated}
-        temp_file = self.cred_file.with_suffix(".tmp")
-        with open(temp_file, "w", encoding="utf-8") as f:
-            json.dump(data, f)
-        temp_file.replace(self.cred_file)
-        os.chmod(self.cred_file, 0o600)
+        """Save credentials for auto-refresh using Fernet symmetric encryption."""
+        cipher = self._get_or_create_fernet()
+        encrypted = cipher.encrypt(password.encode("utf-8")).decode("ascii")
+        data = {"email": email, "password": encrypted, "enc": "fernet"}
+        self._atomic_write_secret(self.cred_file, json.dumps(data))
         logger.info("Saved auto-login credentials.")
 
     def load_credentials(self) -> Optional[Dict[str, str]]:
-        """Load and decode credentials if present."""
+        """Load and decrypt credentials if present (migrates legacy base64)."""
         if not self.cred_file.exists():
             return None
         try:
             with open(self.cred_file, "r", encoding="utf-8") as f:
                 data = json.load(f)
-            return {
-                "email": data["email"],
-                "password": base64.b64decode(data["password"]).decode()
-            }
+            if data.get("enc") == "fernet":
+                cipher = self._get_or_create_fernet()
+                password = cipher.decrypt(data["password"].encode("ascii")).decode("utf-8")
+            else:
+                # Legacy base64 migration: decode and re-encrypt atomically
+                password = base64.b64decode(data["password"]).decode("utf-8")
+                self.save_credentials(data["email"], password)
+            return {"email": data["email"], "password": password}
         except Exception as e:
             logger.error(f"Failed to load credentials: {e}")
             return None

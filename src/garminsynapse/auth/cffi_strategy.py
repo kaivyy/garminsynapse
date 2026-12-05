@@ -11,6 +11,7 @@ logger = logging.getLogger(__name__)
 # discarded. The in-progress Garmin/client instance can't be serialized to
 # disk, so it lives only in this process until resumed or it expires.
 _MFA_PENDING_TTL_SECONDS = 300
+_MAX_PENDING_LOGINS = 50
 
 # Process-wide (module-level) pending-login store, keyed by email. This must
 # NOT live on a CffiStrategy/DualAuthManager instance: each HTTP request
@@ -87,6 +88,9 @@ class CffiStrategy:
             mfa_status, _ = login_result
             if mfa_status == "needs_mfa":
                 with _PENDING_LOCK:
+                    if len(_PENDING_LOGINS) >= _MAX_PENDING_LOGINS and email not in _PENDING_LOGINS:
+                        oldest_email = min(_PENDING_LOGINS, key=lambda k: _PENDING_LOGINS[k]["ts"])
+                        del _PENDING_LOGINS[oldest_email]
                     _PENDING_LOGINS[email] = {"garmin": garmin, "password": password, "ts": time.time()}
                 return {"needs_mfa": True, "email": email}
         tokens = self._build_tokens(email, garmin)

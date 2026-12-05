@@ -1,8 +1,9 @@
 """Database Manager handling SQLite connections, DDL creation, downsampling, and pruning."""
 import logging
 import os
+import threading
 from pathlib import Path
-from typing import Optional
+from typing import Any, Dict, Optional, Tuple
 from sqlalchemy import create_engine, text
 from sqlalchemy.orm import sessionmaker, Session
 from sqlalchemy import event as sa_event
@@ -15,29 +16,46 @@ DEFAULT_DB_PATH = Path(os.environ.get("GARMIN_DB_PATH")) if os.environ.get("GARM
     Path.cwd() / "garmin_data.db" if (Path.cwd() / "garmin_data.db").exists() else _PACKAGE_ROOT / "garmin_data.db"
 )
 
+_ENGINE_CACHE: Dict[str, Tuple[Any, Any]] = {}
+_CACHE_LOCK = threading.Lock()
+
 
 class DatabaseManager:
     """Manages SQLite database initialization, sessions, and maintenance."""
 
     def __init__(self, db_path: Optional[Path] = None):
-        self.db_path = Path(db_path) if db_path else DEFAULT_DB_PATH
+        self.db_path = (Path(db_path) if db_path else DEFAULT_DB_PATH).resolve()
         self.db_path.parent.mkdir(parents=True, exist_ok=True)
-        self.engine = create_engine(
-            f"sqlite:///{self.db_path}",
-            connect_args={"check_same_thread": False}
-        )
-        self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
+        cache_key = str(self.db_path)
 
-        @sa_event.listens_for(self.engine, "connect")
-        def _set_sqlite_pragma(dbapi_conn, connection_record):
-            cursor = dbapi_conn.cursor()
-            cursor.execute("PRAGMA foreign_keys=ON;")
-            cursor.execute("PRAGMA journal_mode=WAL;")
-            cursor.execute("PRAGMA busy_timeout=5000;")
-            cursor.execute("PRAGMA synchronous=NORMAL;")
-            cursor.close()
+        with _CACHE_LOCK:
+            cached = _ENGINE_CACHE.get(cache_key)
+            if cached is not None:
+                self.engine, self.SessionLocal = cached
+                return
 
-        self.init_db()
+            self.engine = create_engine(
+                f"sqlite:///{self.db_path}",
+                connect_args={"check_same_thread": False}
+            )
+            self.SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=self.engine)
+
+            @sa_event.listens_for(self.engine, "connect")
+            def _set_sqlite_pragma(dbapi_conn, connection_record):
+                cursor = dbapi_conn.cursor()
+                cursor.execute("PRAGMA foreign_keys=ON;")
+                cursor.execute("PRAGMA journal_mode=WAL;")
+                cursor.execute("PRAGMA busy_timeout=5000;")
+                cursor.execute("PRAGMA synchronous=NORMAL;")
+                cursor.close()
+
+            self.init_db()
+            try:
+                if self.db_path.exists():
+                    os.chmod(self.db_path, 0o600)
+            except OSError:
+                pass
+            _ENGINE_CACHE[cache_key] = (self.engine, self.SessionLocal)
 
     def init_db(self) -> None:
         """Create all tables, migrate columns, and enforce foreign keys."""

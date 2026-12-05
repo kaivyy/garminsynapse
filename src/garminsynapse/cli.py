@@ -13,7 +13,7 @@ def cli():
 
 
 @cli.command()
-@click.option("--host", default="0.0.0.0", help="Host to bind server to.")
+@click.option("--host", default="127.0.0.1", help="Host to bind server to.")
 @click.option("--port", default=6060, help="Port to bind server to.")
 def start_server(host, port):
     """Start the FastAPI Web Dashboard & REST API server."""
@@ -88,11 +88,8 @@ def prune(days_keep):
 @click.option("--format", "-f", "export_format", default="gpx", type=click.Choice(["gpx"], case_sensitive=False), help="Export format (default: gpx).")
 def export(activity_id, output, export_format):
     """Export workout activity to a GPS exchange file (GPX)."""
-    import re
     from pathlib import Path
     from garminsynapse.core.api import GarminAPI
-    from garminsynapse.db.manager import DatabaseManager
-    from garminsynapse.db.schema import Activity
 
     click.echo(f"📥 Exporting activity {activity_id} ({export_format.upper()})...")
     api = GarminAPI()
@@ -102,22 +99,7 @@ def export(activity_id, output, export_format):
         click.echo(f"⚠️ Activity {activity_id} does not contain GPS track data or export failed.", err=True)
         raise SystemExit(1)
 
-    act_name = "activity"
-    try:
-        db = DatabaseManager()
-        session = db.get_session()
-        try:
-            act = session.query(Activity).filter_by(activity_id=activity_id).first()
-            if act and act.activity_name:
-                clean_name = re.sub(r"[^\w\-_]", "_", act.activity_name).strip("_")
-                if clean_name:
-                    act_name = clean_name
-        finally:
-            session.close()
-    except Exception:
-        pass
-
-    filename = f"{act_name}_{activity_id}.{export_format.lower()}"
+    _, filename = GarminAPI.build_activity_filename(activity_id, ext=export_format)
     if output:
         out_path = Path(output)
         if out_path.is_dir() or output.endswith("/") or output.endswith("\\") or not out_path.suffix:

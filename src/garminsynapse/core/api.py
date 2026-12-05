@@ -1,7 +1,8 @@
 """Full Garmin Connect API Wrapper wrapping 180+ endpoints from python-garminconnect."""
 import logging
+import re
 from pathlib import Path
-from typing import Dict, Any, List, Optional
+from typing import Dict, Any, List, Optional, Tuple
 import functools
 import requests
 
@@ -382,3 +383,24 @@ class GarminAPI:
             return raw_bytes
 
         return b""
+
+    @staticmethod
+    def build_activity_filename(activity_id: int, ext: str = "gpx") -> Tuple[str, str]:
+        """Resolve a sanitized (act_name, filename) pair for an activity ID."""
+        act_name = "activity"
+        try:
+            from garminsynapse.db.manager import DatabaseManager
+            from garminsynapse.db.schema import Activity
+            db = DatabaseManager()
+            session = db.get_session()
+            try:
+                act = session.query(Activity).filter_by(activity_id=activity_id).first()
+                if act and act.activity_name:
+                    clean_name = re.sub(r"[^\w\-]", "_", act.activity_name).strip("_")
+                    if clean_name:
+                        act_name = clean_name
+            finally:
+                session.close()
+        except Exception as e:
+            logger.debug(f"Failed to lookup activity name for {activity_id}: {e}")
+        return act_name, f"{act_name}_{activity_id}.{ext.lower().lstrip('.')}"

@@ -46,6 +46,16 @@ document.addEventListener('DOMContentLoaded', () => {
     let currentStartDate = '';
     let currentEndDate = '';
 
+    function escapeHtml(val) {
+        return String(val ?? '').replace(/[&<>"']/g, (ch) => ({
+            '&': '&amp;',
+            '<': '&lt;',
+            '>': '&gt;',
+            '"': '&quot;',
+            "'": '&#39;'
+        }[ch]));
+    }
+
     function getStoredTheme() {
         return localStorage.getItem('garminsynapse-theme') || 'dark';
     }
@@ -104,7 +114,6 @@ document.addEventListener('DOMContentLoaded', () => {
     function showDashboard() {
         loginModal.classList.add('hidden');
         dashboardContainer.classList.remove('hidden');
-        loadDeviceInfo(true);
     }
 
     function renderDeviceCard(devData) {
@@ -240,6 +249,11 @@ document.addEventListener('DOMContentLoaded', () => {
         activityModal.addEventListener('click', (e) => {
             if (e.target === activityModal) activityModal.classList.add('hidden');
         });
+        document.addEventListener('keydown', (e) => {
+            if (e.key === 'Escape' && !activityModal.classList.contains('hidden')) {
+                activityModal.classList.add('hidden');
+            }
+        });
     }
 
     presetBtns.forEach(btn => {
@@ -332,7 +346,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
             const res = await fetch('/api/v1/auth/login', {
                 method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
+                headers: {
+                    'Content-Type': 'application/json',
+                    'X-Requested-With': 'GarminSynapse'
+                },
                 body: JSON.stringify(body)
             });
 
@@ -341,6 +358,7 @@ document.addEventListener('DOMContentLoaded', () => {
             if (res.ok && data.status === 'success') {
                 resetLoginForm();
                 showDashboard();
+                loadDeviceInfo(true);
                 setPreset('today');
             } else if (res.ok && data.status === 'mfa_required') {
                 awaitingMfa = true;
@@ -364,7 +382,10 @@ document.addEventListener('DOMContentLoaded', () => {
 
     if (logoutBtn) {
         logoutBtn.addEventListener('click', async () => {
-            await fetch('/api/v1/auth/logout', { method: 'POST' });
+            await fetch('/api/v1/auth/logout', {
+                method: 'POST',
+                headers: { 'X-Requested-With': 'GarminSynapse' }
+            });
             resetLoginForm();
             showLogin();
         });
@@ -425,7 +446,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 }
 
                 let finalHR = summary.resting_hr;
-                hrVal.innerHTML = finalHR ? `${finalHR} <span class="unit">bpm</span>` : `-- <span class="unit">bpm</span>`;
+                hrVal.innerHTML = finalHR ? `${escapeHtml(finalHR)} <span class="unit">bpm</span>` : `-- <span class="unit">bpm</span>`;
 
                 const hrRangePill = document.getElementById('hr-range-pill');
                 const hrMinVal = document.getElementById('hr-min-val');
@@ -440,7 +461,7 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
 
-                sleepScore.innerHTML = summary.sleep_score ? `${summary.sleep_score} <span class="unit">/ 100</span>` : `-- <span class="unit">/ 100</span>`;
+                sleepScore.innerHTML = summary.sleep_score ? `${escapeHtml(summary.sleep_score)} <span class="unit">/ 100</span>` : `-- <span class="unit">/ 100</span>`;
 
                 let finalBB = summary.body_battery;
                 let finalStress = summary.stress_level;
@@ -455,7 +476,7 @@ document.addEventListener('DOMContentLoaded', () => {
                             if (liveData.status === 'success') {
                                 if (liveData.heart_rate !== null && liveData.heart_rate !== undefined && !finalHR) {
                                     finalHR = liveData.heart_rate;
-                                    hrVal.innerHTML = `${finalHR} <span class="unit">bpm</span>`;
+                                    hrVal.innerHTML = `${escapeHtml(finalHR)} <span class="unit">bpm</span>`;
                                 }
                                 if (liveData.body_battery !== null && !finalBB) {
                                     finalBB = liveData.body_battery;
@@ -469,12 +490,12 @@ document.addEventListener('DOMContentLoaded', () => {
                                 }
                                 if (!summary.sleep_score) {
                                     if (liveData.sleep_score) {
-                                        sleepScore.innerHTML = `${liveData.sleep_score} <span class="unit">/ 100</span>`;
+                                        sleepScore.innerHTML = `${escapeHtml(liveData.sleep_score)} <span class="unit">/ 100</span>`;
                                     } else if (liveData.nap_duration_mins) {
                                         const h = Math.floor(liveData.nap_duration_mins / 60);
                                         const m = liveData.nap_duration_mins % 60;
                                         const napStr = (h > 0 ? `${h}h ` : '') + `${m}m`;
-                                        sleepScore.innerHTML = `${napStr} <span class="unit">(Nap)</span>`;
+                                        sleepScore.innerHTML = `${escapeHtml(napStr)} <span class="unit">(Nap)</span>`;
                                     }
                                 }
                             }
@@ -484,16 +505,16 @@ document.addEventListener('DOMContentLoaded', () => {
                     }
                 }
 
-                batteryVal.innerHTML = finalBB !== null && finalBB !== undefined ? `${finalBB} <span class="unit">%</span>` : `-- <span class="unit">%</span>`;
-                stressVal.innerHTML = finalStress !== null && finalStress !== undefined ? `${finalStress} <span class="unit">/ 100${stressSuffix}</span>` : `-- <span class="unit">/ 100</span>`;
+                batteryVal.innerHTML = finalBB !== null && finalBB !== undefined ? `${escapeHtml(finalBB)} <span class="unit">%</span>` : `-- <span class="unit">%</span>`;
+                stressVal.innerHTML = finalStress !== null && finalStress !== undefined ? `${escapeHtml(finalStress)} <span class="unit">/ 100${escapeHtml(stressSuffix)}</span>` : `-- <span class="unit">/ 100</span>`;
 
-                hrvVal.innerHTML = summary.hrv_status ? `${summary.hrv_status} <span class="unit">ms</span>` : `-- <span class="unit">ms</span>`;
+                hrvVal.innerHTML = summary.hrv_status ? `${escapeHtml(summary.hrv_status)} <span class="unit">ms</span>` : `-- <span class="unit">ms</span>`;
 
-                respVal.innerHTML = summary.respiration_rate ? `${summary.respiration_rate} <span class="unit">brpm</span>` : `-- <span class="unit">brpm</span>`;
+                respVal.innerHTML = summary.respiration_rate ? `${escapeHtml(summary.respiration_rate)} <span class="unit">brpm</span>` : `-- <span class="unit">brpm</span>`;
 
                 const spo2Sub = document.getElementById('spo2-subtext');
                 if (summary.spo2) {
-                    spo2Val.innerHTML = `${summary.spo2} <span class="unit">%</span>`;
+                    spo2Val.innerHTML = `${escapeHtml(summary.spo2)} <span class="unit">%</span>`;
                     if (spo2Sub) spo2Sub.textContent = 'Blood Oxygen Saturation';
                 } else {
                     spo2Val.innerHTML = `-- <span class="unit">%</span>`;
@@ -502,8 +523,8 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 try {
                     const readyUrl = (startDate && endDate && startDate === endDate)
-                        ? `/api/v1/readiness?date=${startDate}`
-                        : (endDate ? `/api/v1/readiness?date=${endDate}` : '/api/v1/readiness');
+                        ? `/api/v1/readiness?date=${encodeURIComponent(startDate)}`
+                        : (endDate ? `/api/v1/readiness?date=${encodeURIComponent(endDate)}` : '/api/v1/readiness');
                     const readyRes = await fetch(readyUrl);
                     if (readyRes.ok) {
                         const readyData = await readyRes.json();
@@ -514,7 +535,7 @@ document.addEventListener('DOMContentLoaded', () => {
                                 ? readyData.score
                                 : (readyData.data ? (Array.isArray(readyData.data) ? readyData.data[0]?.score : readyData.data.score) : null);
                             if (score !== undefined && score !== null && readyVal) {
-                                readyVal.innerHTML = `${score} <span class="unit">/ 100</span>`;
+                                readyVal.innerHTML = `${escapeHtml(score)} <span class="unit">/ 100</span>`;
                             }
                             const feedback = readyData.feedback || (readyData.data ? (Array.isArray(readyData.data) ? readyData.data[0]?.feedbackShort : readyData.data.feedbackShort) : null);
                             if (feedback && readySub) {
@@ -560,14 +581,17 @@ document.addEventListener('DOMContentLoaded', () => {
 
                 activities.forEach(act => {
                     const row = document.createElement('tr');
+                    const hrCell = act.avg_hr
+                        ? `${Math.round(Number(act.avg_hr))}${act.max_hr ? ` <span class="sub-metric">/ ${Math.round(Number(act.max_hr))}</span>` : ''} <span class="unit-sm">bpm</span>`
+                        : '--';
                     row.innerHTML = `
-                        <td style="font-weight:600;">${act.name || 'Workout'}</td>
-                        <td><span class="badge">${act.type || 'Activity'}</span></td>
-                        <td>${act.start_ts || '--'}</td>
-                        <td>${act.duration || '--'}</td>
-                        <td>${act.distance || '--'} km</td>
-                        <td>${act.avg_hr ? `${Math.round(act.avg_hr)}${act.max_hr ? ` <span class="sub-metric">/ ${Math.round(act.max_hr)}</span>` : ''} <span class="unit-sm">bpm</span>` : '--'}</td>
-                        <td>${act.calories || '--'} kcal</td>
+                        <td style="font-weight:600;">${escapeHtml(act.name || 'Workout')}</td>
+                        <td><span class="badge">${escapeHtml(act.type || 'Activity')}</span></td>
+                        <td>${escapeHtml(act.start_ts || '--')}</td>
+                        <td>${escapeHtml(act.duration || '--')}</td>
+                        <td>${escapeHtml(act.distance || '--')} km</td>
+                        <td>${hrCell}</td>
+                        <td>${escapeHtml(act.calories || '--')} kcal</td>
                         <td><span class="green-text">Synced</span></td>
                     `;
                     row.addEventListener('click', () => openActivityModal(act));
@@ -621,17 +645,17 @@ document.addEventListener('DOMContentLoaded', () => {
                         const distStr = split.distance ? `${distKm} km` : '--';
                         const elevStr = split.elevationGain !== undefined && split.elevationGain !== null ? `+${Math.round(split.elevationGain)}m` : '--';
                         const cadenceStr = split.averageRunCadence ? `${Math.round(split.averageRunCadence)} spm` : '--';
-                        const hrStr = split.averageHR ? `${Math.round(split.averageHR)} bpm` : '--';
-                        const hrMaxStr = split.maxHR ? ` <span style="color:var(--text-muted);font-size:0.8em">(${Math.round(split.maxHR)})</span>` : '';
+                        const hrStr = split.averageHR ? `${Math.round(Number(split.averageHR))} bpm` : '--';
+                        const hrMaxStr = split.maxHR ? ` <span style="color:var(--text-muted);font-size:0.8em">(${Math.round(Number(split.maxHR))})</span>` : '';
 
                         tr.innerHTML = `
-                            <td style="font-weight:600;">${split.splitIndex || split.lapIndex || '-'}</td>
-                            <td>${distStr}</td>
-                            <td style="font-weight: 500;">${timeStr}</td>
-                            <td>${paceStr}</td>
-                            <td>${hrStr}${hrMaxStr}</td>
-                            <td>${cadenceStr}</td>
-                            <td>${elevStr}</td>
+                            <td style="font-weight:600;">${escapeHtml(split.splitIndex || split.lapIndex || '-')}</td>
+                            <td>${escapeHtml(distStr)}</td>
+                            <td style="font-weight: 500;">${escapeHtml(timeStr)}</td>
+                            <td>${escapeHtml(paceStr)}</td>
+                            <td>${escapeHtml(hrStr)}${hrMaxStr}</td>
+                            <td>${escapeHtml(cadenceStr)}</td>
+                            <td>${escapeHtml(elevStr)}</td>
                         `;
                         splitsTableBody.appendChild(tr);
                     });
@@ -694,20 +718,22 @@ document.addEventListener('DOMContentLoaded', () => {
                                 const pctStr = `${z.percentInZone || 0}%`;
                                 const bpmStr = z.zoneLowBoundary ? `≥ ${z.zoneLowBoundary} bpm` : '';
 
+                                const zNum = Number(z.zoneNumber) || 1;
+                                const pctNum = Math.max(0, Math.min(100, Number(z.percentInZone) || 0));
                                 const row = document.createElement('div');
                                 row.className = 'zone-row';
                                 row.innerHTML = `
-                                    <span class="zone-chip zone-chip--z${z.zoneNumber}">Z${z.zoneNumber}</span>
+                                    <span class="zone-chip zone-chip--z${zNum}">Z${zNum}</span>
                                     <div class="zone-label-col">
-                                        <span class="zone-name-text">${meta.name}</span>
-                                        <span class="zone-range-text">${bpmStr}</span>
+                                        <span class="zone-name-text">${escapeHtml(meta.name)}</span>
+                                        <span class="zone-range-text">${escapeHtml(bpmStr)}</span>
                                     </div>
                                     <div class="zone-mini-track">
-                                        <div class="zone-mini-fill zone-bar-segment--z${z.zoneNumber}" style="width: ${z.percentInZone || 0}%;"></div>
+                                        <div class="zone-mini-fill zone-bar-segment--z${zNum}" style="width: ${pctNum}%;"></div>
                                     </div>
                                     <div class="zone-stats-col">
-                                        <span class="zone-time-val">${timeStr}</span>
-                                        <span class="zone-pct-val">${pctStr}</span>
+                                        <span class="zone-time-val">${escapeHtml(timeStr)}</span>
+                                        <span class="zone-pct-val">${escapeHtml(pctStr)}</span>
                                     </div>
                                 `;
                                 zoneBreakdownList.appendChild(row);
@@ -728,10 +754,18 @@ document.addEventListener('DOMContentLoaded', () => {
             syncBtn.disabled = true;
             syncBtn.querySelector('span').textContent = 'Syncing...';
             try {
-                await fetch('/api/v1/sync', { method: 'POST' });
+                const syncRes = await fetch('/api/v1/sync', {
+                    method: 'POST',
+                    headers: { 'X-Requested-With': 'GarminSynapse' }
+                });
+                const syncData = await syncRes.json().catch(() => ({}));
+                if (syncData.status === 'cooldown') {
+                    showNotification(syncData.message || 'Sync rate-limit cooldown active.', 'warn');
+                }
                 await loadDashboardData(currentStartDate, currentEndDate, true);
             } catch (err) {
                 console.error('Sync failed:', err);
+                showNotification('Sync failed.', 'error');
             } finally {
                 syncBtn.disabled = false;
                 syncBtn.querySelector('span').textContent = 'Sync';

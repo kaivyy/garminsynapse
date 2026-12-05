@@ -58,12 +58,37 @@ class GarminProcessor:
             session.add(u)
             session.flush()
 
-    def process_ingest_directory(self, ingest_dir: Optional[Path] = None) -> int:
-        """Process all JSON and FIT files in ingest folder into SQLite DB."""
+    def process_ingest_directory(self, ingest_dir: Optional[Path] = None, force: bool = False) -> int:
+        """Process new or modified JSON and FIT files in ingest folder into SQLite DB."""
         target_dir = Path(ingest_dir) if ingest_dir else DEFAULT_INGEST_DIR
+        state_path = target_dir / ".ingest_state.json"
+
+        # If database has no records yet, force full ingest even if state file exists.
+        is_db_empty = False
+        session = self.db_manager.get_session()
+        try:
+            is_db_empty = (session.query(DailySummary).first() is None and session.query(Activity).first() is None)
+        finally:
+            session.close()
+
+        prev_state: Dict[str, int] = {}
+        if not force and not is_db_empty and state_path.exists():
+            try:
+                loaded = json.loads(state_path.read_text(encoding="utf-8"))
+                if loaded.get("db_path") == str(self.db_manager.db_path):
+                    prev_state = loaded.get("files", {})
+            except Exception:
+                prev_state = {}
+
+        new_state = dict(prev_state)
         processed_count = 0
 
-        for file_path in target_dir.glob("*.json"):
+        for file_path in sorted(target_dir.glob("*.json")):
+            if file_path.name.startswith("."):
+                continue
+            mtime_ns = file_path.stat().st_mtime_ns
+            if not force and prev_state.get(file_path.name) == mtime_ns:
+                continue
             try:
                 if file_path.name == "activities_list.json":
                     self.process_activities_list(file_path)
@@ -71,16 +96,30 @@ class GarminProcessor:
                     self.process_user_profile(file_path)
                 else:
                     self.process_json_summary(file_path)
+                new_state[file_path.name] = mtime_ns
                 processed_count += 1
             except Exception as e:
                 logger.error(f"Error processing {file_path}: {e}")
 
-        for fit_path in target_dir.glob("*.fit"):
+        for fit_path in sorted(target_dir.glob("*.fit")):
+            mtime_ns = fit_path.stat().st_mtime_ns
+            if not force and prev_state.get(fit_path.name) == mtime_ns:
+                continue
             try:
                 self.process_fit_file(fit_path)
+                new_state[fit_path.name] = mtime_ns
                 processed_count += 1
             except Exception as e:
                 logger.error(f"Error processing {fit_path}: {e}")
+
+        if processed_count > 0 or not state_path.exists():
+            try:
+                state_path.write_text(
+                    json.dumps({"db_path": str(self.db_manager.db_path), "files": new_state}, separators=(",", ":")),
+                    encoding="utf-8"
+                )
+            except Exception as e:
+                logger.debug(f"Could not save ingest state: {e}")
 
         return processed_count
 

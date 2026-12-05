@@ -14,15 +14,15 @@ dependencies = [
     "requests",
     "garminconnect",
     "curl_cffi",
+    "cryptography",
     "sqlalchemy",
     "mcp",
-    "playwright",
     "fitdecode",
-    "defusedxml",
 ]
 
 [project.optional-dependencies]
 dev = ["pytest"]
+browser = ["playwright"]
 
 [project.scripts]
 garminsynapse = "garminsynapse.cli:cli"

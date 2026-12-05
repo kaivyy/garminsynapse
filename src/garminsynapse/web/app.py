@@ -1,13 +1,50 @@
 import os
+import hmac
 import asyncio
 import logging
+import ipaddress
+from urllib.parse import urlparse
 from contextlib import asynccontextmanager
 from fastapi import FastAPI, Request, Response
+from fastapi.middleware.gzip import GZipMiddleware
+from fastapi.responses import JSONResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.middleware.base import BaseHTTPMiddleware
 from .routes import router
 
 logger = logging.getLogger(__name__)
+
+_TAILSCALE_IPV4_NET = ipaddress.ip_network("100.64.0.0/10")
+_TAILSCALE_IPV6_NET = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+_CSP_POLICY = (
+    "default-src 'self'; "
+    "script-src 'self'; "
+    "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; "
+    "font-src 'self' https://fonts.gstatic.com; "
+    "img-src 'self' data:; "
+    "connect-src 'self'; "
+    "frame-ancestors 'none'; "
+    "base-uri 'self'; "
+    "form-action 'self'"
+)
+
+
+def _is_trusted_client(host: str | None) -> bool:
+    """Allow loopback, Tailscale CGNAT/ULA peers, and FastAPI TestClient."""
+    if os.environ.get("GARMIN_TRUST_ALL_HOSTS") == "1":
+        return True
+    if not host or host in ("testclient", "localhost"):
+        return True
+    raw_ip = host.split("%", 1)[0]
+    try:
+        addr = ipaddress.ip_address(raw_ip)
+    except ValueError:
+        return False
+    if addr.is_loopback:
+        return True
+    if addr.version == 4:
+        return addr in _TAILSCALE_IPV4_NET
+    return addr in _TAILSCALE_IPV6_NET
 
 
 async def _proactive_token_refresher():
@@ -31,19 +68,66 @@ async def lifespan(app: FastAPI):
     refresh_task.cancel()
 
 
-class NoCacheStaticMiddleware(BaseHTTPMiddleware):
-    """Ensure static files (.css, .js, .html) are never stale in browser."""
+class SecurityAndStaticMiddleware(BaseHTTPMiddleware):
+    """Enforce trusted-network boundaries, optional Bearer auth, CSRF protection, and security headers."""
+
     async def dispatch(self, request: Request, call_next):
+        client_host = request.client.host if request.client else None
+        if not _is_trusted_client(client_host):
+            return JSONResponse(
+                {"error": "forbidden", "message": "Access restricted to localhost and Tailscale peers."},
+                status_code=403,
+            )
+
+        required_token = os.environ.get("GARMIN_DASHBOARD_TOKEN")
+        if required_token and request.url.path.startswith("/api/v1") and request.url.path != "/api/v1/status":
+            auth_header = request.headers.get("authorization", "")
+            bearer = auth_header[7:].strip() if auth_header.lower().startswith("bearer ") else ""
+            cookie_tok = request.cookies.get("gs_token", "")
+            provided = bearer or cookie_tok
+            if not provided or not hmac.compare_digest(provided, required_token):
+                return JSONResponse({"error": "unauthorized"}, status_code=401)
+
+        if request.method in ("POST", "PUT", "PATCH", "DELETE"):
+            req_host = request.headers.get("host", "")
+            origin = request.headers.get("origin")
+            referer = request.headers.get("referer")
+            sec_fetch_site = request.headers.get("sec-fetch-site")
+            content_type = request.headers.get("content-type", "").lower()
+
+            if sec_fetch_site and sec_fetch_site not in ("same-origin", "none"):
+                return JSONResponse({"error": "csrf_rejected"}, status_code=403)
+            if origin:
+                if urlparse(origin).netloc != req_host or not request.headers.get("x-requested-with"):
+                    return JSONResponse({"error": "csrf_rejected"}, status_code=403)
+            elif referer and urlparse(referer).netloc != req_host:
+                return JSONResponse({"error": "csrf_rejected"}, status_code=403)
+            if content_type.startswith(("application/x-www-form-urlencoded", "multipart/form-data", "text/plain")):
+                return JSONResponse({"error": "unsupported_media_type"}, status_code=415)
+
         response: Response = await call_next(request)
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "no-referrer"
+        response.headers["Permissions-Policy"] = "geolocation=(), camera=(), microphone=()"
+        response.headers["Content-Security-Policy"] = _CSP_POLICY
+
         if request.url.path.startswith(("/css", "/js", "/static")) or request.url.path == "/" or request.url.path.endswith(".html"):
-            response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
-            response.headers["Pragma"] = "no-cache"
-            response.headers["Expires"] = "0"
+            # Allow conditional ETag revalidation (304 Not Modified) instead of no-store
+            response.headers["Cache-Control"] = "no-cache, must-revalidate"
         return response
 
 
-app = FastAPI(title="Garmin Synapse", lifespan=lifespan)
-app.add_middleware(NoCacheStaticMiddleware)
+_enable_docs = os.environ.get("GARMIN_ENABLE_DOCS") == "1"
+app = FastAPI(
+    title="Garmin Synapse",
+    lifespan=lifespan,
+    docs_url="/docs" if _enable_docs else None,
+    redoc_url="/redoc" if _enable_docs else None,
+    openapi_url="/openapi.json" if _enable_docs else None,
+)
+app.add_middleware(GZipMiddleware, minimum_size=500)
+app.add_middleware(SecurityAndStaticMiddleware)
 
 @app.get("/healthz")
 def healthz():
@@ -70,7 +154,8 @@ def get_system_status():
             wal_mode = (str(mode).lower() == "wal")
             db_status = "connected"
     except Exception as e:
-        db_status = f"error: {e}"
+        logger.error(f"Status DB check failed: {e}")
+        db_status = "error"
 
     auth_status = {
         "authenticated": False,
@@ -86,7 +171,8 @@ def get_system_status():
             auth_status["token_valid"] = not auth_mgr.token_manager.is_token_expired(tokens)
             auth_status["expires_at"] = tokens.get("expires_at")
     except Exception as e:
-        auth_status["error"] = str(e)
+        logger.error(f"Status auth check failed: {e}")
+        auth_status["error"] = "status_check_failed"
 
     healthy = (db_status == "connected") and not Throttler.is_rate_limited()
     return {
@@ -109,4 +195,4 @@ if os.path.exists(static_dir):
 
 if __name__ == "__main__":
     import uvicorn
-    uvicorn.run(app, host="0.0.0.0", port=6060)
+    uvicorn.run(app, host="127.0.0.1", port=6060)

@@ -2,7 +2,7 @@
 import json
 import logging
 from pathlib import Path
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Optional, Dict, Any, List
 from garminsynapse.auth.manager import DualAuthManager
 from garminsynapse.core.api import GarminAPI
@@ -37,27 +37,23 @@ class GarminExtractor:
             self.pacing_delay = 0.0 if os.environ.get("PYTEST_CURRENT_TEST") else 0.5
 
     def extract_all(self, days: int = 7) -> None:
-        """Extract daily health stats, sleep, stress, HRV, body battery, respiration, training status, and activities."""
+        """Extract daily health stats, sleep, stress, HRV, body battery, respiration, readiness, and activities."""
         tokens = self.auth_mgr.get_active_tokens()
         if not tokens:
             logger.warning("No active tokens found for Garmin extraction.")
             return
 
-        headers = {}
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
+        headers = DualAuthManager.tokens_to_headers(tokens)
         api = GarminAPI(session_headers=headers)
-        end_date = datetime.utcnow()
+        end_date = datetime.now(timezone.utc).replace(tzinfo=None)
         start_date = end_date - timedelta(days=days)
 
         curr = start_date
         while curr <= end_date:
             date_str = curr.strftime("%Y-%m-%d")
-            logger.info(f"Extracting all Garmin data metrics for {date_str}...")
+            logger.info(f"Extracting Garmin data metrics for {date_str}...")
 
+            # Only pull endpoints consumed by processor.py or web routes (/readiness).
             metric_endpoints = [
                 ("get_sleep_data", f"{date_str}_SLEEP.json"),
                 ("get_daily_stats", f"{date_str}_STATS.json"),
@@ -67,10 +63,7 @@ class GarminExtractor:
                 ("get_heart_rates", f"{date_str}_HEART_RATE.json"),
                 ("get_respiration_data", f"{date_str}_RESPIRATION.json"),
                 ("get_spo2_data", f"{date_str}_SPO2.json"),
-                ("get_training_status", f"{date_str}_TRAINING_STATUS.json"),
                 ("get_training_readiness", f"{date_str}_READINESS.json"),
-                ("get_hydration_data", f"{date_str}_HYDRATION.json"),
-                ("get_fitnessage_data", f"{date_str}_FITNESS_AGE.json"),
             ]
 
             from garminsynapse.core.throttler import Throttler
@@ -88,34 +81,16 @@ class GarminExtractor:
             profile = api.get_user_profile()
             if profile:
                 with open(self.ingest_dir / "user_profile.json", "w", encoding="utf-8") as f:
-                    json.dump(profile, f, indent=2)
+                    json.dump(profile, f, separators=(",", ":"))
         except Exception as e:
             logger.error(f"Failed to extract user profile: {e}")
-
-        try:
-            if hasattr(api, "get_race_predictions"):
-                predictions = api.get_race_predictions()
-                if predictions:
-                    with open(self.ingest_dir / "race_predictions.json", "w", encoding="utf-8") as f:
-                        json.dump(predictions, f, indent=2)
-        except Exception as e:
-            logger.debug(f"Failed to extract race predictions: {e}")
-
-        try:
-            if hasattr(api, "get_earned_badges"):
-                badges = api.get_earned_badges()
-                if badges:
-                    with open(self.ingest_dir / "earned_badges.json", "w", encoding="utf-8") as f:
-                        json.dump(badges, f, indent=2)
-        except Exception as e:
-            logger.debug(f"Failed to extract earned badges: {e}")
 
         try:
             activities = self._fetch_activities_since(api, start_date)
             if activities:
                 out_path = self.ingest_dir / "activities_list.json"
                 with open(out_path, "w", encoding="utf-8") as f:
-                    json.dump(activities, f, indent=2)
+                    json.dump(activities, f, separators=(",", ":"))
                 logger.info(f"Saved {len(activities)} activities to {out_path}")
         except Exception as e:
             logger.error(f"Failed to extract activities: {e}")
@@ -183,7 +158,7 @@ class GarminExtractor:
                 data = fn(date_str)
                 if data:
                     with open(self.ingest_dir / filename, "w", encoding="utf-8") as f:
-                        json.dump(data, f, indent=2)
+                        json.dump(data, f, separators=(",", ":"))
                 if self.pacing_delay > 0:
                     from garminsynapse.core.throttler import Throttler
                     Throttler.adaptive_sleep(self.pacing_delay * 0.8, self.pacing_delay * 1.5)

@@ -1,8 +1,8 @@
 """FastAPI REST API routes for Garmin Synapse Web Dashboard."""
 import logging
 import re
-from datetime import datetime, date
-from typing import Optional
+from datetime import datetime, date, timedelta
+from typing import Any, Dict, Optional
 from fastapi import APIRouter, HTTPException, Query, BackgroundTasks, Response
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
@@ -11,11 +11,35 @@ from garminsynapse.auth.manager import DualAuthManager
 from garminsynapse.db.manager import DatabaseManager
 from garminsynapse.db.schema import Activity, Sleep, HRV, Stress, BodyBattery, UserProfile, DailySummary
 from garminsynapse.etl.extractor import GarminExtractor
-from garminsynapse.etl.processor import GarminProcessor
+from garminsynapse.etl.processor import GarminProcessor, DEFAULT_INGEST_DIR
 from garminsynapse.core.api import GarminAPI
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+_DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+
+
+def _validate_date_str(value: Optional[str], default: Optional[str] = None) -> Optional[str]:
+    """Validate YYYY-MM-DD format strictly to prevent path traversal or bad API params."""
+    if value is None or value == "":
+        return default
+    if not _DATE_RE.match(value):
+        raise HTTPException(status_code=400, detail="Invalid date format. Expected YYYY-MM-DD.")
+    try:
+        datetime.strptime(value, "%Y-%m-%d")
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid calendar date.")
+    return value
+
+
+def _get_authed_context() -> tuple[Optional[Dict[str, Any]], Optional[GarminAPI]]:
+    """Return active tokens and initialized GarminAPI, or (None, None) if unauthenticated."""
+    tokens = DualAuthManager().get_active_tokens(auto_refresh=True)
+    if not tokens:
+        return None, None
+    api = GarminAPI(session_headers=DualAuthManager.tokens_to_headers(tokens))
+    return tokens, api
 
 
 def _run_background_sync(days: int = 7):
@@ -85,14 +109,18 @@ def login(req: LoginRequest, background_tasks: BackgroundTasks):
         raise
     except Exception as e:
         logger.error(f"Login failed: {e}")
-        raise HTTPException(status_code=400, detail=str(e))
+        raise HTTPException(status_code=400, detail="Authentication failed. Check credentials or MFA code.")
 
 
 @router.post("/auth/logout")
 def logout():
-    """Clear saved tokens."""
+    """Clear saved tokens and reset server caches."""
     auth_mgr = DualAuthManager()
     auth_mgr.logout()
+    _DEVICE_CACHE["data"] = None
+    _DEVICE_CACHE["timestamp"] = 0
+    _LIVE_CACHE["data"] = None
+    _LIVE_CACHE["timestamp"] = 0
     return JSONResponse({"status": "success", "message": "Logged out successfully."})
 
 
@@ -107,14 +135,16 @@ _SYNC_COOLDOWN_SECONDS = 300  # 5 minutes cooldown between manual syncs
 def get_devices(force: bool = False):
     """Fetch registered Garmin devices and primary watch info with smart caching."""
     import time
+    tokens, api = _get_authed_context()
+    if not tokens:
+        return JSONResponse({"error": "unauthenticated"}, status_code=401)
+
     now = time.time()
-    
     if not force and _DEVICE_CACHE["data"] and (now - _DEVICE_CACHE["timestamp"] < _DEVICE_CACHE_TTL):
         return JSONResponse(_DEVICE_CACHE["data"])
 
-    api = GarminAPI()
     try:
-        if api._garmin_instance:
+        if api and api._garmin_instance:
             devices = api._garmin_instance.get_devices()
             primary = None
             try:
@@ -129,13 +159,13 @@ def get_devices(force: bool = False):
             _DEVICE_CACHE["data"] = res_data
             _DEVICE_CACHE["timestamp"] = now
             return JSONResponse(res_data)
-        return JSONResponse({"status": "error", "message": "Not authenticated with Garmin", "devices": [], "primary": None})
+        return JSONResponse({"status": "error", "message": "Not authenticated with Garmin", "devices": [], "primary": None}, status_code=401)
     except Exception as e:
         logger.error(f"Failed to fetch devices: {e}")
         # Fall back to stale cache on error.
         if _DEVICE_CACHE["data"]:
             return JSONResponse(_DEVICE_CACHE["data"])
-        return JSONResponse({"status": "error", "message": str(e), "devices": [], "primary": None})
+        return JSONResponse({"status": "error", "message": "Failed to fetch devices.", "devices": [], "primary": None}, status_code=502)
 
 
 _LIVE_CACHE = {"data": None, "timestamp": 0}
@@ -146,13 +176,16 @@ _LIVE_CACHE_TTL = 60  # 60 seconds cache to be gentle with Garmin API
 def get_live_metrics():
     """Fetch live/latest biometric readings for today (Body Battery, Stress, HR, Steps)."""
     import time
+    tokens, api = _get_authed_context()
+    if not tokens:
+        return JSONResponse({"error": "unauthenticated"}, status_code=401)
+
     now = time.time()
     if _LIVE_CACHE["data"] and (now - _LIVE_CACHE["timestamp"] < _LIVE_CACHE_TTL):
         return JSONResponse(_LIVE_CACHE["data"])
 
-    api = GarminAPI()
-    if not api._garmin_instance:
-        return JSONResponse({"status": "error", "message": "Not authenticated with Garmin"})
+    if not api or not api._garmin_instance:
+        return JSONResponse({"status": "error", "message": "Not authenticated with Garmin"}, status_code=401)
 
     g = api._garmin_instance
     today = datetime.now().strftime("%Y-%m-%d")
@@ -263,6 +296,9 @@ def summary(
     auth_mgr = DualAuthManager()
     if not auth_mgr.get_active_tokens(auto_refresh=True):
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
+
+    start_date = _validate_date_str(start_date)
+    end_date = _validate_date_str(end_date)
 
     db = DatabaseManager()
     session = db.get_session()
@@ -422,16 +458,16 @@ def summary(
 def training_readiness(date_str: Optional[str] = None, date: Optional[str] = None):
     """Fetch Training Readiness score and recovery factor breakdown."""
     import json
-    from pathlib import Path
-    target_d = date or date_str or datetime.now().strftime("%Y-%m-%d")
-    ingest_dir = Path.home() / "garminsynapse" / "garmin_files" / "ingest"
-    if not ingest_dir.exists():
-        ingest_dir = Path("/root/garminsynapse/garmin_files/ingest")
-    
+    tokens, api = _get_authed_context()
+    if not tokens:
+        return JSONResponse({"error": "unauthenticated"}, status_code=401)
+
+    target_d = _validate_date_str(date or date_str, default=datetime.now().strftime("%Y-%m-%d"))
+    ingest_dir = DEFAULT_INGEST_DIR.resolve()
+
     data_item = None
-    # 1. Try local ingest file first
-    ingest_file = ingest_dir / f"{target_d}_READINESS.json"
-    if ingest_file.exists():
+    ingest_file = (ingest_dir / f"{target_d}_READINESS.json").resolve()
+    if ingest_file.is_relative_to(ingest_dir) and ingest_file.exists():
         try:
             with open(ingest_file, "r", encoding="utf-8") as f:
                 content = json.load(f)
@@ -442,26 +478,22 @@ def training_readiness(date_str: Optional[str] = None, date: Optional[str] = Non
         except Exception:
             pass
 
-    # 2. Try Garmin API
-    if not data_item:
-        api = GarminAPI()
-        if api._garmin_instance and hasattr(api._garmin_instance, "get_training_readiness"):
-            try:
-                res = api._garmin_instance.get_training_readiness(target_d)
+    if not data_item and api and api._garmin_instance and hasattr(api._garmin_instance, "get_training_readiness"):
+        try:
+            res = api._garmin_instance.get_training_readiness(target_d)
+            if isinstance(res, list) and res:
+                data_item = res[0]
+            elif isinstance(res, dict):
+                data_item = res
+
+            if not data_item and not (date or date_str):
+                yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
+                res = api._garmin_instance.get_training_readiness(yesterday)
                 if isinstance(res, list) and res:
                     data_item = res[0]
-                elif isinstance(res, dict):
-                    data_item = res
-                
-                # If target was today and empty, fallback to yesterday
-                if not data_item and not (date or date_str):
-                    yesterday = (datetime.now() - timedelta(days=1)).strftime("%Y-%m-%d")
-                    res = api._garmin_instance.get_training_readiness(yesterday)
-                    if isinstance(res, list) and res:
-                        data_item = res[0]
-                        target_d = yesterday
-            except Exception as e:
-                logger.debug(f"Error calling live get_training_readiness: {e}")
+                    target_d = yesterday
+        except Exception as e:
+            logger.debug(f"Error calling live get_training_readiness: {e}")
 
     # 3. If still not found, search newest _READINESS.json
     if not data_item and ingest_dir.exists():
@@ -497,45 +529,46 @@ def training_readiness(date_str: Optional[str] = None, date: Optional[str] = Non
 @router.get("/predictions")
 def race_predictions():
     """Fetch race predictions (5K, 10K, Half Marathon, Marathon) for user."""
-    api = GarminAPI()
-    if not api._garmin_instance:
-        return JSONResponse({"status": "error", "message": "Not authenticated with Garmin"})
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
+        return JSONResponse({"error": "unauthenticated"}, status_code=401)
     try:
         if hasattr(api._garmin_instance, "get_race_predictions"):
             res = api._garmin_instance.get_race_predictions()
             return JSONResponse({"status": "success", "data": res})
         return JSONResponse({"status": "unavailable", "message": "Race predictions not supported on this model"})
-    except Exception as e:
+    except Exception:
         return JSONResponse({"status": "unavailable", "message": "No running activity recorded yet to compute race predictions"})
-
 
 
 @router.get("/badges")
 def badges():
     """Fetch user's earned Garmin Connect badges & achievements."""
-    api = GarminAPI()
-    if not api._garmin_instance:
-        return JSONResponse({"status": "error", "message": "Not authenticated with Garmin"})
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
+        return JSONResponse({"error": "unauthenticated"}, status_code=401)
     try:
         if hasattr(api._garmin_instance, "get_earned_badges"):
             res = api._garmin_instance.get_earned_badges()
             return JSONResponse({"status": "success", "data": res})
         return JSONResponse({"status": "unavailable", "message": "Badges not available"})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)})
+        logger.error(f"Failed to fetch badges: {e}")
+        return JSONResponse({"status": "error", "message": "Failed to fetch badges."}, status_code=502)
 
 
 @router.get("/profile")
 def user_profile():
     """Fetch Garmin social and biometric profile."""
-    api = GarminAPI()
-    if not api._garmin_instance:
-        return JSONResponse({"status": "error", "message": "Not authenticated with Garmin"})
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
+        return JSONResponse({"error": "unauthenticated"}, status_code=401)
     try:
         res = api.get_user_profile()
         return JSONResponse({"status": "success", "data": res})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)})
+        logger.error(f"Failed to fetch profile: {e}")
+        return JSONResponse({"status": "error", "message": "Failed to fetch user profile."}, status_code=502)
 
 
 @router.get("/activities")
@@ -552,6 +585,9 @@ def activities(
     auth_mgr = DualAuthManager()
     if not auth_mgr.get_active_tokens(auto_refresh=True):
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
+
+    start_date = _validate_date_str(start_date)
+    end_date = _validate_date_str(end_date)
 
     db = DatabaseManager()
     session = db.get_session()
@@ -598,6 +634,9 @@ def activity_details(activity_id: int):
     auth_mgr = DualAuthManager()
     if not auth_mgr.get_active_tokens(auto_refresh=True):
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
+
+    start_date = _validate_date_str(start_date)
+    end_date = _validate_date_str(end_date)
 
     db = DatabaseManager()
     session = db.get_session()
@@ -648,51 +687,33 @@ def sync():
         return JSONResponse({"status": "success", "message": "Extracted Garmin Connect data into SQLite database."})
     except Exception as e:
         logger.error(f"Sync error: {e}")
-        raise HTTPException(status_code=500, detail=str(e))
-
+        raise HTTPException(status_code=500, detail="Sync failed. Check server logs.")
 
 
 @router.get("/activities/{activity_id}/splits")
 def get_activity_splits_route(activity_id: int):
     """Get per-km or per-lap splits for a specific activity."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens(auto_refresh=True)
+    tokens, api = _get_authed_context()
     if not tokens:
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
-    
-    headers = tokens.get("headers", {})
-    if not headers:
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-        
-    api = GarminAPI(session_headers=headers)
+
     try:
-        data = api.get_activity_splits(activity_id)
-        return data
+        return api.get_activity_splits(activity_id)
     except Exception as e:
         logger.error(f"Error fetching splits for activity {activity_id}: {e}")
-        from fastapi.responses import JSONResponse
-        return JSONResponse({"error": str(e)}, status_code=500)
+        return JSONResponse({"error": "Failed to load activity splits."}, status_code=500)
 
 
 @router.get("/activities/{activity_id}/export/gpx")
 def export_activity_gpx_route(activity_id: int):
     """Export and download activity GPX file with GPS track data."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens(auto_refresh=True)
+    if activity_id <= 0:
+        raise HTTPException(status_code=400, detail="Invalid activity ID.")
+
+    tokens, api = _get_authed_context()
     if not tokens:
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
 
-    headers = tokens.get("headers", {})
-    if not headers:
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
-    api = GarminAPI(session_headers=headers)
     gpx_bytes = api.download_activity_gpx(activity_id)
     if not gpx_bytes:
         return JSONResponse(
@@ -703,20 +724,7 @@ def export_activity_gpx_route(activity_id: int):
             status_code=422
         )
 
-    filename = f"activity_{activity_id}.gpx"
-    try:
-        db = DatabaseManager()
-        session = db.get_session()
-        try:
-            act = session.query(Activity).filter_by(activity_id=activity_id).first()
-            if act and act.activity_name:
-                clean_name = re.sub(r"[^\w\-_]", "_", act.activity_name).strip("_")
-                if clean_name:
-                    filename = f"{clean_name}_{activity_id}.gpx"
-        finally:
-            session.close()
-    except Exception as e:
-        logger.debug(f"Failed to lookup activity name for filename: {e}")
+    _, filename = GarminAPI.build_activity_filename(activity_id, ext="gpx")
 
     return Response(
         content=gpx_bytes,
@@ -730,8 +738,8 @@ def export_activity_gpx_route(activity_id: int):
 @router.get("/hr-zones")
 def get_user_hr_zones():
     """Fetch user's configured Heart Rate Zones (Zone 1 to Zone 5 floors, Max HR, resting HR)."""
-    api = GarminAPI()
-    if not api._garmin_instance:
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
     try:
         if hasattr(api._garmin_instance, "get_heart_rate_zones"):
@@ -739,14 +747,15 @@ def get_user_hr_zones():
             return JSONResponse({"status": "success", "zones": zones})
         return JSONResponse({"status": "unavailable", "message": "Heart rate zones not available"})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+        logger.error(f"Error fetching user HR zones: {e}")
+        return JSONResponse({"status": "error", "message": "Failed to fetch heart rate zones."}, status_code=500)
 
 
 @router.get("/activities/{activity_id}/hr-zones")
 def get_activity_hr_zones_route(activity_id: int):
     """Fetch time spent in each Heart Rate Zone (Zone 1 to 5) for a specific activity."""
-    api = GarminAPI()
-    if not api._garmin_instance:
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
     try:
         if hasattr(api._garmin_instance, "get_activity_hr_in_timezones"):
@@ -772,30 +781,32 @@ def get_activity_hr_zones_route(activity_id: int):
             })
         return JSONResponse({"status": "unavailable"})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+        logger.error(f"Error fetching HR zones for activity {activity_id}: {e}")
+        return JSONResponse({"status": "error", "message": "Failed to fetch activity HR zones."}, status_code=500)
 
 
 @router.get("/training-status")
 def get_training_status_route(date: Optional[str] = None):
     """Fetch Garmin Training Status, Acute Training Load, and VO2 Max metrics."""
-    api = GarminAPI()
-    if not api._garmin_instance:
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
-    d = date or datetime.now().strftime("%Y-%m-%d")
+    d = _validate_date_str(date, default=datetime.now().strftime("%Y-%m-%d"))
     try:
         if hasattr(api._garmin_instance, "get_training_status"):
             res = api._garmin_instance.get_training_status(d)
             return JSONResponse({"status": "success", "date": d, "training_status": res})
         return JSONResponse({"status": "unavailable"})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+        logger.error(f"Error fetching training status: {e}")
+        return JSONResponse({"status": "error", "message": "Failed to fetch training status."}, status_code=500)
 
 
 @router.get("/personal-records")
 def get_personal_records_route():
     """Fetch user's all-time Personal Records (PRs) from Garmin Connect."""
-    api = GarminAPI()
-    if not api._garmin_instance:
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
     try:
         if hasattr(api._garmin_instance, "get_personal_record"):
@@ -803,21 +814,23 @@ def get_personal_records_route():
             return JSONResponse({"status": "success", "personal_records": prs})
         return JSONResponse({"status": "unavailable"})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+        logger.error(f"Error fetching personal records: {e}")
+        return JSONResponse({"status": "error", "message": "Failed to fetch personal records."}, status_code=500)
 
 
 @router.get("/intensity-minutes")
 def get_intensity_minutes_route(date: Optional[str] = None):
     """Fetch daily/weekly intensity minutes compared to target."""
-    api = GarminAPI()
-    if not api._garmin_instance:
+    tokens, api = _get_authed_context()
+    if not tokens or not api or not api._garmin_instance:
         return JSONResponse({"error": "unauthenticated"}, status_code=401)
-    d = date or datetime.now().strftime("%Y-%m-%d")
+    d = _validate_date_str(date, default=datetime.now().strftime("%Y-%m-%d"))
     try:
         if hasattr(api._garmin_instance, "get_intensity_minutes_data"):
             data = api._garmin_instance.get_intensity_minutes_data(d)
             return JSONResponse({"status": "success", "date": d, "intensity_minutes": data})
         return JSONResponse({"status": "unavailable"})
     except Exception as e:
-        return JSONResponse({"status": "error", "message": str(e)}, status_code=500)
+        logger.error(f"Error fetching intensity minutes: {e}")
+        return JSONResponse({"status": "error", "message": "Failed to fetch intensity minutes."}, status_code=500)
 

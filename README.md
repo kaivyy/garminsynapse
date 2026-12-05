@@ -11,7 +11,7 @@
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-0.141%2B-009688.svg)](https://fastapi.tiangolo.com/)
 [![MCP SDK 2.0](https://img.shields.io/badge/MCP%20SDK-2.0-purple.svg)](https://modelcontextprotocol.io/)
-[![SQLite](https://img.shields.io/badge/SQLite-40%2B%20Tables-003B57.svg)](https://www.sqlite.org/)
+[![SQLite](https://img.shields.io/badge/SQLite-9%20Core%20Tables-003B57.svg)](https://www.sqlite.org/)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Code Style: Black](https://img.shields.io/badge/code%20style-black-000000.svg)](https://github.com/psf/black)
 
@@ -26,7 +26,7 @@
 ## ⚡ Quick Start
 
 > [!TIP]
-> **Zero-Friction Install**: `install.sh` automatically checks & installs **all** prerequisites (Python ≥ 3.9, pip, git, system libs, Playwright browser, all 13 Python packages). Users never need to install anything manually.
+> **Zero-Friction Install**: `install.sh` automatically checks & installs prerequisites (Python ≥ 3.9, pip, git, core Python packages). Pass `./install.sh --with-browser` only if you want the optional Playwright Chromium fallback.
 
 ### Prerequisites (auto-handled by `install.sh`)
 
@@ -35,7 +35,7 @@
 | Python | ≥ 3.9 | Script checks and errors if missing |
 | pip | Any | Auto-installed via apt/dnf/pacman/brew |
 | git | Any | Auto-installed if missing |
-| System libs | libnss3, libgbm1, etc. | Auto-installed for Playwright on Debian/Ubuntu |
+| System libs | Optional (`--with-browser`) | Only needed when installing optional Playwright fallback |
 
 ### Installation
 
@@ -44,13 +44,14 @@
 git clone https://github.com/kaivyy/garminsynapse.git
 cd garminsynapse
 
-# 2. One-Click Setup (checks & installs everything)
+# 2. One-Click Setup (pass --with-browser if Playwright Chromium is needed)
 chmod +x install.sh
 ./install.sh
 
-# 3. Start Web Dashboard (Port 6060)
+# 3. Start Web Dashboard (Port 6060, defaults to localhost)
 garminsynapse start-server
-# or: python3 -m garminsynapse.cli start-server
+# or expose to Tailscale VPN with built-in IP boundary guard:
+garminsynapse start-server --host 0.0.0.0 --port 6060
 ```
 
 Open your browser at `http://localhost:6060` or via Tailscale IP `http://<IP-Tailscale-Server>:6060`.
@@ -58,11 +59,10 @@ Open your browser at `http://localhost:6060` or via Tailscale IP `http://<IP-Tai
 ### What `install.sh` does
 
 1. ✅ Checks Python ≥ 3.9, pip, git — auto-installs if missing
-2. ✅ Installs system libraries for Playwright (Debian/Ubuntu)
-3. ✅ Runs `pip install -e .[dev]` (all 13 dependencies from `pyproject.toml`)
-4. ✅ Installs Playwright Chromium browser binary
-5. ✅ Creates `garmin_files/` working directories and `~/.garminsynapse/` config
-6. ✅ **Validates installation** by importing all modules and testing the web server
+2. ✅ Runs `pip install -e .[dev]` (core dependencies from `pyproject.toml`)
+3. ✅ Optionally installs Playwright Chromium if `--with-browser` is passed
+4. ✅ Creates `garmin_files/` working directories and `~/.garminsynapse/` (`0700` owner-only)
+5. ✅ **Validates installation** by importing all modules and testing the web server
 
 > [!NOTE]
 > No `requirements.txt` needed — all dependencies are declared in [`pyproject.toml`](pyproject.toml) using modern PEP 621 standards.
@@ -74,22 +74,22 @@ Open your browser at `http://localhost:6060` or via Tailscale IP `http://<IP-Tai
 <table>
   <tr>
     <td width="50%">
-      <h3>🛡️ Dual-Engine Authentication</h3>
-      <p>Fast 5-stage <code>curl_cffi</code> browser TLS impersonation (~1–2s) with automatic Playwright Chromium fallback (~7–10s) for Cloudflare Turnstile CAPTCHA. Tokens cached securely with <code>0600</code> permissions.</p>
+      <h3>🛡️ Hardened Auth & Network Security</h3>
+      <p>Fast 5-stage <code>curl_cffi</code> browser TLS login (~1–2s) with optional Playwright fallback. Credentials encrypted via Fernet (<code>0600</code> atomic writes inside <code>0700</code> dir). Web API enforces localhost/Tailscale boundary, CSRF origin checks, strict CSP/security headers, and optional <code>GARMIN_DASHBOARD_TOKEN</code>.</p>
     </td>
     <td width="50%">
       <h3>🤖 Native MCP Server (SDK 2.0)</h3>
-      <p>Exposes 10 rich MCP tools via <code>MCPServer</code> (MCP SDK v2.0) allowing AI Assistants to query biometrics, analyze workouts, download <code>.FIT</code> files, and run SQL queries.</p>
+      <p>Exposes 31 rich MCP tools via <code>MCPServer</code> (MCP SDK v2.0) allowing AI Assistants to query biometrics, run read-only SQLite queries, export GPX routes, and download <code>.FIT</code> files.</p>
     </td>
   </tr>
   <tr>
     <td width="50%">
       <h3>🗄️ Relational SQLite Storage</h3>
-      <p>40+ normalized tables with <code>UniqueConstraint</code> upsert protection for Daily Health Stats, Sleep Stages, RHR, Stress, Body Battery, HRV Baseline, SpO2, and Activities.</p>
+      <p>9 normalized tables with <code>UniqueConstraint</code> upsert protection, singleton engine pooling, WAL mode, and incremental ingest tracking for Daily Health Stats, Sleep, RHR, Stress, Body Battery, HRV, and Activities.</p>
     </td>
     <td width="50%">
       <h3>🌐 Sporty Modern Web Dashboard</h3>
-      <p>Responsive SPA on <b>port 6060</b> with 🌗 Dark/Light toggle, Garmin branding, glassmorphism cards, health gauges, interactive workout feeds, and custom date range picker.</p>
+      <p>GZip-compressed SPA on <b>port 6060</b> with 🌗 Dark/Light toggle, hardware telemetry cockpit, health gauges, 5-zone HR breakdowns, GPX export, and custom date range filtering.</p>
     </td>
   </tr>
 </table>
@@ -112,7 +112,7 @@ flowchart TD
     subgraph Storage["Storage & ETL Engine"]
         EXT["GarminExtractor"]
         PROC["GarminProcessor"]
-        DB[("SQLite Database\n(40+ Relational Tables)")]
+        DB[("SQLite Database\n(9 Relational Tables)")]
     end
 
     subgraph Access["Interfaces"]
@@ -147,13 +147,13 @@ All installed automatically via `pyproject.toml`:
 |---|---|
 | `fastapi` + `uvicorn` | REST API server & web dashboard |
 | `click` | CLI interface (`garminsynapse` command) |
-| `sqlalchemy` | SQLite ORM with 40+ table schema |
+| `sqlalchemy` | SQLite ORM with relational table schema |
 | `curl_cffi` | Primary auth via Chrome TLS fingerprint |
-| `playwright` | Fallback auth via headless Chromium |
+| `cryptography` | Fernet authenticated encryption for cached credentials |
+| `playwright` | Optional fallback auth via `[browser]` extra |
 | `garminconnect` | Garmin Connect API client wrapper |
 | `mcp` (v2.0) | Model Context Protocol server SDK |
 | `fitdecode` | Binary `.FIT` file parser |
-| `defusedxml` | Safe XML/TCX parsing |
 | `requests` | HTTP utilities |
 | `pydantic` | Data validation (via FastAPI) |
 | `pytest` | Test suite (dev dependency) |
@@ -227,7 +227,7 @@ In **Editor Settings** -> **Model Context Protocol (MCP)** -> **Add New Command*
 | **Body & Health Composition** | | |
 | `get_body_composition` | `date_str` (optional) | Get user weight (kg), BMI, body fat %, muscle mass, water %, and bone mass |
 | **Universal Query & Power Tools** | | |
-| `query_garmin_db` | `sql_query` | Execute safe `SELECT` query on local SQLite DB (40+ tables) |
+| `query_garmin_db` | `sql_query` | Execute safe read-only `SELECT` query on local SQLite DB (capped at 500 rows) |
 | `garmin_raw_api` | `endpoint_path`, `params` | Universal gateway: query any Garmin Connect service endpoint path directly |
 
 ---

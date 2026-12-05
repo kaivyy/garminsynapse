@@ -1,4 +1,4 @@
-"""SQLAlchemy 40+ table models for Garmin health, activities, and wellness."""
+"""SQLAlchemy relational models for Garmin health, activities, and wellness."""
 from datetime import datetime
 from sqlalchemy import (
     Column, BigInteger, Integer, Float, String, Boolean, DateTime, Date, ForeignKey, UniqueConstraint

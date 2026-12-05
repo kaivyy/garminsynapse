@@ -1,18 +1,35 @@
 """Native MCP Server tools with full database, API, and analytics integration."""
 import logging
+import re
+import sqlite3
+import tempfile
 from typing import Dict, Any, List, Optional
 from pathlib import Path
 from mcp.server import MCPServer
-from sqlalchemy import text
 from garminsynapse.auth.manager import DualAuthManager
 from garminsynapse.db.manager import DatabaseManager
 from garminsynapse.db.schema import Activity
-from garminsynapse.core.api import GarminAPI
+from garminsynapse.core.api import GarminAPI, DEFAULT_EXPORTS_DIR
 from garminsynapse.etl.extractor import GarminExtractor
 from garminsynapse.etl.processor import GarminProcessor
 
 logger = logging.getLogger(__name__)
 mcp = MCPServer("garminsynapse", description="Garmin Synapse MCP Server - Direct access to Garmin Connect training, health, sleep, and SQLite data.")
+
+_PACKAGE_ROOT = Path(__file__).resolve().parents[3]
+_SQL_FORBIDDEN_RE = re.compile(
+    r"\b(insert|update|delete|drop|alter|create|replace|attach|detach|pragma|vacuum|reindex|truncate)\b",
+    re.IGNORECASE,
+)
+_MAX_QUERY_ROWS = 500
+
+
+def _get_authed_api() -> Optional[GarminAPI]:
+    """Return an authenticated GarminAPI instance or None."""
+    tokens = DualAuthManager().get_active_tokens()
+    if not tokens:
+        return None
+    return GarminAPI(session_headers=DualAuthManager.tokens_to_headers(tokens))
 
 
 @mcp.tool()
@@ -189,57 +206,27 @@ def garmin_sync(days: int = 7) -> Dict[str, Any]:
 @mcp.tool()
 def get_daily_summary(date_str: str) -> Dict[str, Any]:
     """Get daily health summary including steps, resting HR, stress, and body battery for a specific date (YYYY-MM-DD)."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens()
-    if not tokens:
+    api = _get_authed_api()
+    if not api:
         return {"error": "unauthenticated", "message": "Please call garmin_login first."}
-
-    headers = tokens.get("headers", {})
-    if not headers:
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
-    api = GarminAPI(session_headers=headers)
     return api.get_daily_stats(date_str)
 
 
 @mcp.tool()
 def get_sleep_analysis(date_str: str) -> Dict[str, Any]:
     """Get detailed sleep analysis (stages, sleep score, movement, SpO2) for a specific date (YYYY-MM-DD)."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens()
-    if not tokens:
+    api = _get_authed_api()
+    if not api:
         return {"error": "unauthenticated"}
-
-    headers = tokens.get("headers", {})
-    if not headers:
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
-    api = GarminAPI(session_headers=headers)
     return api.get_sleep_data(date_str)
 
 
 @mcp.tool()
 def get_hrv_trends(date_str: str = "") -> Dict[str, Any]:
     """Get Heart Rate Variability (HRV) status, weekly baseline, and nightly averages."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens()
-    if not tokens:
+    api = _get_authed_api()
+    if not api:
         return {"error": "unauthenticated"}
-
-    headers = tokens.get("headers", {})
-    if not headers:
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
-    api = GarminAPI(session_headers=headers)
     if hasattr(api, "get_hrv_data"):
         return api.get_hrv_data(date_str)
     return {"status": "balanced"}
@@ -276,78 +263,64 @@ def list_activities(limit: int = 20) -> List[Dict[str, Any]]:
 @mcp.tool()
 def get_activity_details(activity_id: int) -> Dict[str, Any]:
     """Get full time-series metrics (HR, power, cadence, elevation, polyline) for a specific workout."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens()
-    if not tokens:
+    api = _get_authed_api()
+    if not api:
         return {"error": "unauthenticated"}
-
-    headers = tokens.get("headers", {})
-    if not headers:
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
-    api = GarminAPI(session_headers=headers)
     return api.get_activity_details(activity_id)
 
 
 @mcp.tool()
 def get_activity_splits(activity_id: int) -> Dict[str, Any]:
     """Get per-km or per-lap metrics (splits) like HR, pace, and duration for an activity."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens()
-    if not tokens:
+    api = _get_authed_api()
+    if not api:
         return {"error": "unauthenticated"}
-
-    headers = tokens.get("headers", {})
-    if not headers:
-            if "access_token" in tokens:
-                headers["Authorization"] = f"Bearer {tokens['access_token']}"
-            elif "cookies" in tokens:
-                headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
-    api = GarminAPI(session_headers=headers)
     return api.get_activity_splits(activity_id)
 
 
 @mcp.tool()
 def download_fit_file(activity_id: int) -> Dict[str, Any]:
     """Download raw binary .FIT file for a specific activity."""
-    auth_mgr = DualAuthManager()
-    tokens = auth_mgr.get_active_tokens()
-    if not tokens:
+    if activity_id <= 0:
+        return {"error": "invalid_activity_id", "message": "activity_id must be a positive integer."}
+    api = _get_authed_api()
+    if not api:
         return {"error": "unauthenticated"}
 
-    headers = tokens.get("headers", {})
-    if not headers:
-        if "access_token" in tokens:
-            headers["Authorization"] = f"Bearer {tokens['access_token']}"
-        elif "cookies" in tokens:
-            headers["Cookie"] = "; ".join([f"{k}={v}" for k, v in tokens["cookies"].items()])
-
-    api = GarminAPI(session_headers=headers)
     fit_bytes = api.download_activity_fit(activity_id)
-    out_file = Path.cwd() / "garmin_files" / "storage" / f"{activity_id}.fit"
-    out_file.parent.mkdir(parents=True, exist_ok=True)
-    with open(out_file, "wb") as f:
-        f.write(fit_bytes)
+    storage_base = DEFAULT_EXPORTS_DIR.parent / "storage"
+    storage_base.mkdir(parents=True, exist_ok=True)
+    out_file = storage_base / f"{activity_id}.fit"
+    out_file.write_bytes(fit_bytes)
     return {"status": "success", "file_path": str(out_file), "size_bytes": len(fit_bytes)}
 
 
 @mcp.tool()
 def query_garmin_db(sql_query: str) -> List[Dict[str, Any]]:
-    """Execute a safe SELECT query on the local garmin_data.db SQLite relational database (40+ tables: user, activity, sleep, hrv, stress, body_battery, daily_summary, etc.)."""
-    if not sql_query.strip().lower().startswith("select"):
+    """Execute a safe read-only SELECT query on the local garmin_data.db SQLite relational database."""
+    cleaned = sql_query.strip().rstrip(";").strip()
+    lower = cleaned.lower()
+    if not (lower.startswith("select") or lower.startswith("with")):
         return [{"error": "Only SELECT queries are permitted."}]
+    if ";" in cleaned or _SQL_FORBIDDEN_RE.search(cleaned):
+        return [{"error": "Query rejected by read-only SQL guard."}]
 
     try:
         db = DatabaseManager()
-        with db.engine.connect() as conn:
-            res = conn.execute(text(sql_query))
-            keys = res.keys()
-            return [dict(zip(keys, row)) for row in res.fetchall()]
+        conn = sqlite3.connect(f"file:{db.db_path}?mode=ro", uri=True, timeout=5.0)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA query_only = ON;")
+            cur = conn.execute(cleaned)
+            rows = cur.fetchmany(_MAX_QUERY_ROWS + 1)
+            result = [dict(row) for row in rows[:_MAX_QUERY_ROWS]]
+            if len(rows) > _MAX_QUERY_ROWS:
+                result.append({"_warning": f"Results truncated to {_MAX_QUERY_ROWS} rows."})
+            return result
+        finally:
+            conn.close()
     except Exception as e:
+        logger.warning(f"MCP SQL query failed: {e}")
         return [{"error": f"SQL execution failed: {str(e)}"}]
 
 
@@ -635,11 +608,13 @@ def garmin_raw_api(endpoint_path: str, params: Optional[Dict[str, Any]] = None) 
 @mcp.tool()
 def export_activity_gpx(activity_id: int, output_dir: Optional[str] = None) -> Dict[str, Any]:
     """Export a workout activity as a GPX XML file (with GPS coordinates, elevation, and timestamps)."""
-    import re
-    from pathlib import Path
-    from garminsynapse.core.api import GarminAPI, DEFAULT_EXPORTS_DIR
-    from garminsynapse.db.manager import DatabaseManager
-    from garminsynapse.db.schema import Activity
+    if activity_id <= 0:
+        return {
+            "status": "error",
+            "activity_id": activity_id,
+            "has_gps_data": False,
+            "message": "activity_id must be a positive integer."
+        }
 
     api = GarminAPI()
     gpx_bytes = api.download_activity_gpx(activity_id)
@@ -651,25 +626,32 @@ def export_activity_gpx(activity_id: int, output_dir: Optional[str] = None) -> D
             "message": f"Activity {activity_id} does not contain GPS track data or GPX generation failed."
         }
 
-    act_name = "activity"
-    try:
-        db = DatabaseManager()
-        session = db.get_session()
-        try:
-            act = session.query(Activity).filter_by(activity_id=activity_id).first()
-            if act and act.activity_name:
-                clean_name = re.sub(r"[^\w\-_]", "_", act.activity_name).strip("_")
-                if clean_name:
-                    act_name = clean_name
-        finally:
-            session.close()
-    except Exception:
-        pass
+    act_name, filename = GarminAPI.build_activity_filename(activity_id, ext="gpx")
 
-    target_dir = Path(output_dir) if output_dir else DEFAULT_EXPORTS_DIR
-    target_dir.mkdir(parents=True, exist_ok=True)
-    target_file = target_dir / f"{act_name}_{activity_id}.gpx"
-    target_file.write_bytes(gpx_bytes)
+    if output_dir:
+        resolved_dir = Path(output_dir).expanduser().resolve()
+        allowed_roots = (
+            DEFAULT_EXPORTS_DIR.parent.resolve(),
+            _PACKAGE_ROOT.resolve(),
+            Path.cwd().resolve(),
+            Path(tempfile.gettempdir()).resolve(),
+        )
+        if not any(resolved_dir == root or resolved_dir.is_relative_to(root) for root in allowed_roots):
+            return {
+                "status": "error",
+                "activity_id": activity_id,
+                "has_gps_data": True,
+                "message": "output_dir must stay within the workspace, exports, or temp directory."
+            }
+        resolved_dir.mkdir(parents=True, exist_ok=True)
+        target_file = resolved_dir / filename
+        target_file.write_bytes(gpx_bytes)
+    else:
+        # Reuse canonical cached file in DEFAULT_EXPORTS_DIR to avoid duplicates
+        DEFAULT_EXPORTS_DIR.mkdir(parents=True, exist_ok=True)
+        target_file = DEFAULT_EXPORTS_DIR / f"{activity_id}.gpx"
+        if not target_file.exists():
+            target_file.write_bytes(gpx_bytes)
 
     return {
         "status": "success",

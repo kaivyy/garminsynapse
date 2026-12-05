@@ -20,7 +20,7 @@ fail()    { echo -e "${RED}❌${NC} $1"; exit 1; }
 
 echo ""
 echo -e "${BOLD}╔══════════════════════════════════════════╗${NC}"
-echo -e "${BOLD}║   🚀 Garmin Synapse Installer v0.1.0    ║${NC}"
+echo -e "${BOLD}║   🚀 Garmin Synapse Installer v0.4.3    ║${NC}"
 echo -e "${BOLD}╚══════════════════════════════════════════╝${NC}"
 echo ""
 
@@ -87,55 +87,67 @@ else
 fi
 
 # ----------------------------------------------------------
-# 4. Install system dependencies for Playwright (if needed)
+# 4. Optional browser fallback setup (--with-browser)
 # ----------------------------------------------------------
-info "Checking system dependencies for Playwright browsers..."
-if command -v apt-get &>/dev/null; then
-    # Playwright on Debian/Ubuntu needs these libs
-    MISSING_PKGS=""
-    for pkg in libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2; do
-        if ! dpkg -s "$pkg" &>/dev/null 2>&1; then
-            MISSING_PKGS="$MISSING_PKGS $pkg"
-        fi
-    done
-    if [ -n "$MISSING_PKGS" ]; then
-        warn "Installing missing system libraries for Playwright:$MISSING_PKGS"
-        sudo apt-get update -qq && sudo apt-get install -y -qq $MISSING_PKGS || warn "Some system libs could not be installed (Playwright browser auth may not work, but curl_cffi login will still function)"
+WITH_BROWSER=false
+for arg in "$@"; do
+    if [ "$arg" = "--with-browser" ]; then
+        WITH_BROWSER=true
     fi
-    success "System dependencies OK"
-else
-    info "Non-Debian system detected — Playwright will attempt to install its own deps"
+done
+
+if [ "$WITH_BROWSER" = true ]; then
+    info "Checking system dependencies for optional Playwright fallback..."
+    if command -v apt-get &>/dev/null; then
+        MISSING_PKGS=""
+        for pkg in libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libxcomposite1 libxdamage1 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2; do
+            if ! dpkg -s "$pkg" &>/dev/null 2>&1; then
+                MISSING_PKGS="$MISSING_PKGS $pkg"
+            fi
+        done
+        if [ -n "$MISSING_PKGS" ]; then
+            warn "Installing missing system libraries for Playwright:$MISSING_PKGS"
+            sudo apt-get update -qq && sudo apt-get install -y -qq $MISSING_PKGS || warn "Some system libs could not be installed"
+        fi
+        success "System dependencies OK"
+    fi
 fi
 
 # ----------------------------------------------------------
-# 5. Install Python package + all dependencies (from pyproject.toml)
+# 5. Install Python package + core dependencies (from pyproject.toml)
 # ----------------------------------------------------------
-info "Installing Garmin Synapse and all Python dependencies..."
+EXTRA_SPEC=".[dev]"
+if [ "$WITH_BROWSER" = true ]; then
+    EXTRA_SPEC=".[dev,browser]"
+fi
+
+info "Installing Garmin Synapse ($EXTRA_SPEC)..."
 echo ""
 
-# Try normal install first; fallback to --break-system-packages for PEP 668 environments
-if python3 -m pip install -e ".[dev]" --quiet --progress-bar on 2>&1 | tail -5; then
+if python3 -m pip install -e "$EXTRA_SPEC" --quiet --progress-bar on 2>&1 | tail -5; then
     : # success
-elif python3 -m pip install -e ".[dev]" --break-system-packages --quiet --progress-bar on 2>&1 | tail -5; then
+elif python3 -m pip install -e "$EXTRA_SPEC" --break-system-packages --quiet --progress-bar on 2>&1 | tail -5; then
     warn "Installed with --break-system-packages (consider using a virtual environment)"
 else
     fail "Failed to install Python dependencies. Try: python3 -m venv .venv && source .venv/bin/activate && ./install.sh"
 fi
 echo ""
-success "Python packages installed (fastapi, uvicorn, click, sqlalchemy, curl_cffi, playwright, fitdecode, mcp, garminconnect, defusedxml, requests, pydantic, pytest)"
+success "Python packages installed (fastapi, uvicorn, click, sqlalchemy, curl_cffi, cryptography, fitdecode, mcp, garminconnect, requests, pytest)"
 
 # ----------------------------------------------------------
-# 6. Install Playwright Chromium browser binary
+# 6. Install optional Playwright Chromium browser if requested
 # ----------------------------------------------------------
-info "Installing Playwright Chromium browser (for fallback auth)..."
-if python3 -m playwright install chromium 2>/dev/null; then
-    success "Playwright Chromium browser installed"
+if [ "$WITH_BROWSER" = true ]; then
+    info "Installing Playwright Chromium browser (optional fallback auth)..."
+    if python3 -m playwright install chromium 2>/dev/null; then
+        success "Playwright Chromium browser installed"
+    else
+        warn "Playwright browser install failed (curl_cffi primary login will still work)"
+    fi
+    python3 -m playwright install-deps chromium 2>/dev/null || true
 else
-    warn "Playwright browser install failed (optional — curl_cffi primary login will still work)"
+    info "Skipping Playwright Chromium download (~1.3 GB). Pass --with-browser if needed."
 fi
-
-# Also install system deps for playwright if available
-python3 -m playwright install-deps chromium 2>/dev/null || true
 
 # ----------------------------------------------------------
 # 7. Create working directories
@@ -143,17 +155,17 @@ python3 -m playwright install-deps chromium 2>/dev/null || true
 info "Creating data directories..."
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 mkdir -p "$SCRIPT_DIR/garmin_files/ingest"
-mkdir -p "$SCRIPT_DIR/garmin_files/process"
 mkdir -p "$SCRIPT_DIR/garmin_files/storage"
-mkdir -p "$SCRIPT_DIR/garmin_files/quarantine"
+mkdir -p "$SCRIPT_DIR/garmin_files/exports"
 success "Data directories created at $SCRIPT_DIR/garmin_files/"
 
 # ----------------------------------------------------------
-# 8. Create user config directory
+# 8. Create user config directory with owner-only permissions
 # ----------------------------------------------------------
 info "Creating config directory..."
 mkdir -p "$HOME/.garminsynapse"
-success "Config directory: $HOME/.garminsynapse/"
+chmod 700 "$HOME/.garminsynapse"
+success "Config directory: $HOME/.garminsynapse/ (0700)"
 
 # ----------------------------------------------------------
 # 9. Validate installation

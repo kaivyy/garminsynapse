@@ -432,10 +432,16 @@ h1, h2, h3 {
 .device-section {
     margin-bottom: 24px;
     border-radius: var(--radius-md);
-    background: var(--bg-card);
-    border: 1px solid var(--border-subtle);
-    box-shadow: var(--shadow-card);
+    background: linear-gradient(135deg, rgba(17, 24, 39, 0.95) 0%, rgba(10, 15, 29, 0.98) 100%);
+    border: 1px solid rgba(14, 165, 233, 0.22);
+    box-shadow: 0 10px 30px -5px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(255, 255, 255, 0.04);
     overflow: hidden;
+}
+
+[data-theme="light"] .device-section {
+    background: linear-gradient(135deg, #ffffff 0%, #f8fafc 100%);
+    border: 1px solid rgba(2, 132, 199, 0.2);
+    box-shadow: 0 8px 24px -4px rgba(15, 23, 42, 0.08);
 }
 
 .device-hud-bar {
@@ -458,7 +464,7 @@ h1, h2, h3 {
 }
 
 .garmin-delta-icon {
-    color: var(--accent-blue);
+    color: var(--accent-cyan);
     flex-shrink: 0;
 }
 
@@ -525,12 +531,11 @@ h1, h2, h3 {
     background: currentColor;
 }
 
-/* Main Cockpit Layout */
 .device-cockpit {
     display: flex;
     align-items: stretch;
-    gap: 20px;
-    padding: 18px 20px;
+    gap: 22px;
+    padding: 20px 22px;
 }
 
 .device-schematic-col {
@@ -538,17 +543,17 @@ h1, h2, h3 {
     flex-direction: column;
     align-items: center;
     justify-content: center;
-    gap: 8px;
-    padding: 12px 14px;
-    background: rgba(255, 255, 255, 0.02);
+    gap: 10px;
+    padding: 14px 16px;
+    background: radial-gradient(circle at center, rgba(14, 165, 233, 0.1) 0%, rgba(255, 255, 255, 0.015) 75%);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
     flex-shrink: 0;
-    min-width: 135px;
+    min-width: 155px;
 }
 
 [data-theme="light"] .device-schematic-col {
-    background: rgba(15, 23, 42, 0.02);
+    background: radial-gradient(circle at center, rgba(2, 132, 199, 0.08) 0%, rgba(15, 23, 42, 0.015) 75%);
 }
 
 .watch-case-display {
@@ -558,13 +563,13 @@ h1, h2, h3 {
 }
 
 .garmin-watch-svg {
-    filter: drop-shadow(0 4px 10px rgba(0, 0, 0, 0.25));
+    filter: drop-shadow(0 6px 14px rgba(0, 0, 0, 0.35));
 }
 
 .watch-meta-strip {
     display: flex;
     align-items: center;
-    gap: 6px;
+    gap: 5px;
 }
 
 .watch-meta-tag {
@@ -583,14 +588,13 @@ h1, h2, h3 {
     background: rgba(15, 23, 42, 0.04);
 }
 
-/* Device Center Details */
 .device-details-col {
     flex: 1;
     min-width: 0;
     display: flex;
     flex-direction: column;
     justify-content: space-between;
-    gap: 12px;
+    gap: 14px;
 }
 
 .device-title-area {
@@ -607,11 +611,15 @@ h1, h2, h3 {
 }
 
 .device-category-pill {
-    font-size: 10.5px;
+    font-size: 10px;
     font-weight: 700;
-    color: var(--text-muted);
+    color: var(--accent-cyan);
     text-transform: uppercase;
     letter-spacing: 0.06em;
+}
+
+[data-theme="light"] .device-category-pill {
+    color: var(--accent-blue);
 }
 
 .device-pill-primary {
@@ -622,8 +630,8 @@ h1, h2, h3 {
     padding: 2px 7px;
     border-radius: 4px;
     background: rgba(14, 165, 233, 0.12);
-    color: var(--accent-blue);
-    border: 1px solid rgba(14, 165, 233, 0.25);
+    color: var(--accent-cyan);
+    border: 1px solid rgba(14, 165, 233, 0.28);
     display: inline-flex;
     align-items: center;
 }
@@ -681,7 +689,6 @@ h1, h2, h3 {
     border-color: rgba(15, 23, 42, 0.08);
 }
 
-/* 4-Box Telemetry Grid */
 .device-telemetry-grid {
     display: grid;
     grid-template-columns: repeat(4, 1fr);
@@ -693,16 +700,16 @@ h1, h2, h3 {
     background: rgba(255, 255, 255, 0.02);
     border: 1px solid var(--border-subtle);
     border-radius: 6px;
-    padding: 8px 11px;
+    padding: 9px 12px;
     display: flex;
     flex-direction: column;
-    gap: 3px;
+    gap: 4px;
     transition: border-color 0.15s ease, background 0.15s ease;
 }
 
 .telemetry-box:hover {
     border-color: var(--border-hover);
-    background: rgba(255, 255, 255, 0.035);
+    background: rgba(255, 255, 255, 0.04);
 }
 
 [data-theme="light"] .telemetry-box {
@@ -716,7 +723,7 @@ h1, h2, h3 {
 .telemetry-box-header {
     display: flex;
     align-items: center;
-    gap: 5px;
+    gap: 6px;
 }
 
 .telemetry-icon {
@@ -737,8 +744,8 @@ h1, h2, h3 {
 }
 
 .telemetry-value {
-    font-size: 13px;
-    font-weight: 600;
+    font-size: 13.5px;
+    font-weight: 700;
     color: var(--text-primary);
     white-space: nowrap;
     overflow: hidden;
@@ -747,7 +754,7 @@ h1, h2, h3 {
 
 .telemetry-value.font-mono {
     font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    letter-spacing: 0.02em;
+    letter-spacing: 0.03em;
 }
 
 .telemetry-value-inline {
@@ -766,13 +773,12 @@ h1, h2, h3 {
     padding: 1px 4px;
 }
 
-/* Capabilities Strip */
 .device-capabilities-strip {
     display: flex;
     align-items: center;
     gap: 14px;
     flex-wrap: wrap;
-    padding-top: 4px;
+    padding-top: 6px;
     border-top: 1px solid var(--border-subtle);
 }
 
@@ -786,8 +792,8 @@ h1, h2, h3 {
 }
 
 .cap-indicator {
-    width: 4px;
-    height: 4px;
+    width: 5px;
+    height: 5px;
     border-radius: 50%;
     background: var(--accent-cyan);
 }
@@ -796,9 +802,8 @@ h1, h2, h3 {
     background: var(--accent-blue);
 }
 
-/* Right Status Cockpit */
 .device-link-col {
-    min-width: 190px;
+    min-width: 200px;
     flex-shrink: 0;
     display: flex;
     flex-direction: column;
@@ -809,10 +814,10 @@ h1, h2, h3 {
     background: rgba(255, 255, 255, 0.02);
     border: 1px solid var(--border-subtle);
     border-radius: var(--radius-sm);
-    padding: 12px 14px;
+    padding: 14px 16px;
     display: flex;
     flex-direction: column;
-    gap: 8px;
+    gap: 10px;
 }
 
 [data-theme="light"] .link-cockpit-panel {
@@ -822,8 +827,8 @@ h1, h2, h3 {
 .link-status-badge {
     display: inline-flex;
     align-items: center;
-    gap: 6px;
-    padding: 5px 11px;
+    gap: 7px;
+    padding: 6px 12px;
     border-radius: var(--radius-sm);
     font-size: 12px;
     font-weight: 700;
@@ -831,32 +836,30 @@ h1, h2, h3 {
 }
 
 .link-status-badge--connected {
-    background: rgba(16, 185, 129, 0.1);
+    background: rgba(16, 185, 129, 0.12);
     color: var(--accent-green);
-    border: 1px solid rgba(16, 185, 129, 0.25);
+    border: 1px solid rgba(16, 185, 129, 0.3);
 }
 
 .link-status-badge--disconnected {
-    background: rgba(239, 68, 68, 0.1);
+    background: rgba(239, 68, 68, 0.12);
     color: var(--accent-red);
-    border: 1px solid rgba(239, 68, 68, 0.25);
+    border: 1px solid rgba(239, 68, 68, 0.3);
 }
 
 [data-theme="light"] .link-status-badge--connected {
     background: rgba(5, 150, 105, 0.1);
-    color: var(--accent-green);
-    border: 1px solid rgba(5, 150, 105, 0.25);
+    border-color: rgba(5, 150, 105, 0.25);
 }
 
 [data-theme="light"] .link-status-badge--disconnected {
     background: rgba(220, 38, 38, 0.1);
-    color: var(--accent-red);
-    border: 1px solid rgba(220, 38, 38, 0.25);
+    border-color: rgba(220, 38, 38, 0.25);
 }
 
 .status-indicator-dot {
-    width: 6px;
-    height: 6px;
+    width: 7px;
+    height: 7px;
     border-radius: 50%;
     background: currentColor;
     flex-shrink: 0;
@@ -865,12 +868,13 @@ h1, h2, h3 {
 .link-subtext {
     font-size: 11px;
     color: var(--text-muted);
+    margin-top: -4px;
 }
 
 .link-matrix {
     display: flex;
     flex-direction: column;
-    gap: 5px;
+    gap: 6px;
     padding-top: 8px;
     border-top: 1px solid var(--border-subtle);
 }
@@ -888,7 +892,7 @@ h1, h2, h3 {
 
 .matrix-val {
     color: var(--text-secondary);
-    font-weight: 500;
+    font-weight: 600;
 }
 
 .matrix-val--green {
@@ -1470,6 +1474,32 @@ h1, h2, h3 {
     }
 }
 
+@media (max-width: 960px) {
+    .device-cockpit {
+        flex-direction: column;
+        gap: 16px;
+        padding: 16px;
+    }
+    .device-schematic-col {
+        flex-direction: row;
+        justify-content: flex-start;
+        width: 100%;
+        min-width: auto;
+        padding: 12px 16px;
+        gap: 20px;
+    }
+    .device-telemetry-grid {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    .device-link-col {
+        min-width: 100%;
+        width: 100%;
+    }
+    .link-cockpit-panel {
+        width: 100%;
+    }
+}
+
 @media (max-width: 768px) {
     .app-container {
         padding: 12px;
@@ -1656,6 +1686,26 @@ h1, h2, h3 {
     .activities-table td {
         padding: 8px 10px;
         font-size: 12px;
+    }
+}
+
+@media (max-width: 600px) {
+    .device-hud-bar {
+        flex-direction: column;
+        align-items: flex-start;
+        gap: 6px;
+        padding: 8px 12px;
+    }
+    .hud-right {
+        width: 100%;
+        justify-content: space-between;
+    }
+    .device-schematic-col {
+        flex-direction: column;
+        align-items: center;
+    }
+    .device-telemetry-grid {
+        grid-template-columns: 1fr;
     }
 }
 
