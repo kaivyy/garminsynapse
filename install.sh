@@ -20,7 +20,7 @@ fail()    { echo -e "${RED}❌${NC} $1"; exit 1; }
 
 echo ""
 echo -e "${BOLD}╔══════════════════════════════════════════╗${NC}"
-echo -e "${BOLD}║   🚀 Garmin Synapse Installer v0.4.3    ║${NC}"
+echo -e "${BOLD}║   🚀 Garmin Synapse Installer v0.5.0    ║${NC}"
 echo -e "${BOLD}╚══════════════════════════════════════════╝${NC}"
 echo ""
 

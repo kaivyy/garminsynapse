@@ -5,6 +5,46 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [v0.5.0] - 2026-12-05
+
+### 🗺️ Activity GPX Export (Web, CLI, MCP & Core Cache)
+- **Native Garmin GPX Stream with Local Cache** (`core/api.py`, `web/routes.py`, `cli.py`, `mcp/tools.py`, `web/static/`):
+  - Added `GarminAPI.download_activity_gpx(activity_id)` to fetch official Garmin GPX XML tracks with GPS coordinates, elevation, timestamps, heart rate, and cadence extensions.
+  - Added smart disk caching under `garmin_files/exports/{activity_id}.gpx` and strict `<trkpt>` / `<rtept>` validation so indoor workouts without GPS tracks fail cleanly (HTTP `422` in Web API).
+  - Exposed via `GET /api/v1/activities/{activity_id}/export/gpx`, CLI `garminsynapse export <activity_id>`, MCP tool `export_activity_gpx`, and the "Export GPX" button in the Web Dashboard workout modal.
+
+### ❤️ 5-Zone Heart Rate, Training Status & Personal Records (31 MCP Tools)
+- **MCP Server Expansion** (`mcp/tools.py`, `web/routes.py`):
+  - Expanded MCP coverage to 31 tools including `get_heart_rate_zones`, `get_activity_hr_zones`, `get_training_status`, `get_personal_records`, `get_intensity_minutes`, `get_activity_exercise_sets`, `get_body_composition`, `get_activity_weather`, `export_activity_gpx`, and `garmin_raw_api`.
+  - Added REST endpoints `/api/v1/hr-zones`, `/api/v1/activities/{id}/hr-zones`, `/api/v1/training-status`, `/api/v1/personal-records`, and `/api/v1/intensity-minutes`.
+- **Dashboard Analytics UI** (`web/static/index.html`, `web/static/js/app.js`, `etl/processor.py`):
+  - Added Daily Min/Max HR range pill on Resting HR card, 5-zone stacked HR distribution bar inside Workout Details modal, and `HR (Avg / Max)` column in the workouts table.
+  - Added parsing for `max_hr`, `elevation_gain`, `elapsed_duration`, and `totalDistanceMeters` daily step distance.
+
+### 🛡️ Security Hardening
+- **Network & CSRF Guards** (`web/app.py`, `cli.py`, `web/static/js/app.js`):
+  - Enforced trusted-client IP filtering in `SecurityAndStaticMiddleware` (localhost + Tailscale CGNAT/ULA allowed; LAN/Docker rejected with HTTP `403`).
+  - Added CSRF validation (`Origin`/`Referer`, `Sec-Fetch-Site`, `X-Requested-With`, rejecting form-encoded `POST` mutations with `403`/`415`).
+  - Added strict HTTP security headers (`Content-Security-Policy`, `X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer`), disabled OpenAPI docs by default, and defaulted CLI `start-server` host to `127.0.0.1`.
+  - Replaced external CDN Garmin logo & favicon with local `img/garmin-logo.svg` and SVG data URI.
+- **Encrypted Secrets, Input Validation & XSS Mitigation** (`auth/tokens.py`, `web/routes.py`, `mcp/tools.py`):
+  - Upgraded `TokenManager` cached credentials to Fernet symmetric encryption (`cryptography`), atomic `0600` file creation (`0700` dir), auto-migration of legacy Base64 credentials, and non-blocking bounded `lock(timeout=...)`.
+  - Fixed Stored DOM XSS vectors in `app.js` via `escapeHtml()`.
+  - Enforced `YYYY-MM-DD` date validation on `/readiness`, `/summary`, `/activities`, `/training-status`, and `/intensity-minutes`, preventing path traversal.
+  - Restricted MCP `query_garmin_db` to read-only SQLite URI (`?mode=ro`, `PRAGMA query_only=ON`, 500-row cap) and bounded `export_activity_gpx` output directories.
+
+### ⚡ Resource & Performance Optimization
+- **Database Singleton & Incremental ETL** (`db/manager.py`, `etl/processor.py`, `etl/extractor.py`):
+  - Cached SQLAlchemy engines per resolved DB path to eliminate per-request `create_engine` / `create_all` overhead.
+  - Added `.ingest_state.json` tracking in `GarminProcessor.process_ingest_directory()` to skip unchanged JSON files on sync.
+  - Removed unused daily extractor calls and switched ingest JSONs to compact serialization (`separators=(",", ":")`).
+- **Lightweight Packaging & Wire Compression** (`pyproject.toml`, `install.sh`, `web/app.py`):
+  - Moved `playwright` to optional `[project.optional-dependencies] browser` extra (reducing `.venv` size from 271 MB to 132 MB) and removed unused `defusedxml`.
+  - Consolidated 483 lines of duplicate inline `<style>` out of `index.html` into `style.css` and enabled `GZipMiddleware` + ETag cache revalidation.
+
+### 🧪 Tests
+- Full test suite expanded to 68 passing tests (`tests/test_gpx_export_*.py`, `tests/test_security_and_bloat.py`).
+
 ## [v0.4.3] - 2026-09-29
 
 ### ⚡ Engine Resilience & Throttling
